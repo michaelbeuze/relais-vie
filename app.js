@@ -164,6 +164,7 @@ function renderShell() {
 async function go(tab) {
   S.tab = tab;
   document.getElementById("back").classList.toggle("hidden", tab === "accueil");
+  document.body.classList.toggle("home-bg", tab === "accueil");
   const view = document.getElementById("view");
   view.replaceChildren(h("p", { class: "muted center" }, "Chargement…"));
   window.scrollTo(0, 0);
@@ -201,20 +202,18 @@ function accountForm() {
 // ------------------------------------------------------------------ accueil
 const inHub = () => S.tab === "categorie";
 const TILE_KEY = "relais_tuiles_v1";
-const ICONES = { "Comptabilité": "💶", "Battants": "🎗️", "Équipes": "👥", "Sponsors": "🤝", "Bénévoles": "🙋",
-                 "Logistique": "🚚", "Cérémonies": "🎊", "Communications": "📣" };
 
 function openGlobal(tab) { S.evCat = ""; S.cFilter = ""; S.fCat = ""; go(tab); }
 function openCat(c) { S.hubCat = c; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
 
 function tileDefs() {
   const base = [
-    { key: "calendrier", label: "Calendrier", icon: "📅", go: () => openGlobal("calendrier") },
-    { key: "evenements", label: "Événements", icon: "🎉", go: () => openGlobal("evenements") }
+    { key: "calendrier", label: "Calendrier", go: () => openGlobal("calendrier") },
+    { key: "evenements", label: "Événements", go: () => openGlobal("evenements") }
   ];
   const cats = S.cats.filter((c) => c !== "Événements")
-    .map((c) => ({ key: "cat:" + c, label: c, icon: ICONES[c] || "📁", go: () => openCat(c) }));
-  return base.concat(cats).map((d, i) => ({ ...d, color: "c" + (i % 5) }));
+    .map((c) => ({ key: "cat:" + c, label: c, go: () => openCat(c) }));
+  return base.concat(cats).map((d, i) => ({ ...d, color: "c" + (i % 3) }));
 }
 function orderedTiles() {
   let saved = [];
@@ -285,7 +284,7 @@ async function viewAccueil(view) {
     orderedTiles().map((t) => h("button", { class: "tile " + t.color, "data-key": t.key, onclick: () => {
       if (Date.now() < Number(grid.dataset.block || 0)) return;
       t.go();
-    } }, h("span", { class: "ico" }, t.icon), h("span", { class: "lbl" }, t.label))));
+    } }, h("span", { class: "bar" }), h("span", { class: "lbl" }, t.label))));
   enableReorder(grid, (keys) => { try { localStorage.setItem(TILE_KEY, JSON.stringify(keys)); } catch (e) { /* ignoré */ } });
   const link = (label, tab) => h("button", { onclick: () => openGlobal(tab) }, label);
   view.replaceChildren(h("div", { class: "home" },
@@ -297,7 +296,7 @@ async function viewAccueil(view) {
       link("Sondages", "sondages"), link("Tous les contacts", "contacts"), link("Tous les fichiers", "fichiers"),
       h("button", { onclick: accountForm }, "Mon compte"),
       S.admin ? link("Admin", "admin") : null),
-    h("img", { class: "logo-foot", src: "logo-fondation.png", alt: "", onerror: (e) => e.target.remove() })));
+    h("img", { class: "logo-foot", src: "logo-fondation-blanc.png", alt: "", onerror: (e) => e.target.remove() })));
 }
 
 /** Page d'une catégorie : ses événements, ses contacts et ses fichiers. */
