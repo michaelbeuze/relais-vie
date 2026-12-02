@@ -1,0 +1,640 @@
+/* Relais pour la Vie : application (JavaScript sans framework) */
+"use strict";
+
+// ------------------------------------------------------------------ outils
+const MOIS = ["janvier","février","mars","avril","mai","juin","juillet","août","septembre","octobre","novembre","décembre"];
+const JOURS = ["L","M","M","J","V","S","D"];
+
+/** Crée un élément DOM. Les textes sont toujours insérés comme du texte (jamais du HTML). */
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "value") e.value = v;
+    else if (k === "checked") e.checked = !!v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    e.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return e;
+}
+const pad = (n) => String(n).padStart(2, "0");
+const keyDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const toLocalInput = (iso, dayOnly) => {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const day = keyDay(d);
+  return dayOnly ? day : `${day}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+const fmtDate = (iso) => new Date(iso).toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+const fmtTime = (iso) => new Date(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+const fmtSize = (n) => !n ? "" : n < 1024 ? n + " o" : n < 1048576 ? Math.round(n / 1024) + " Ko" : (n / 1048576).toFixed(1) + " Mo";
+const slug = (s) => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "fichier";
+
+function toast(msg, err) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.className = "show" + (err ? " err" : "");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.className = ""), err ? 4500 : 2200);
+}
+
+function modal(title, content) {
+  const root = document.getElementById("modal-root");
+  const close = () => { backdrop.remove(); };
+  const backdrop = h("div", { class: "backdrop", onclick: (e) => { if (e.target === backdrop) close(); } },
+    h("div", { class: "sheet", role: "dialog", "aria-label": title },
+      h("div", { class: "head" }, h("h2", {}, title), h("button", { onclick: close, "aria-label": "Fermer" }, "×")),
+      content));
+  root.append(backdrop);
+  return close;
+}
+
+/** Exécute une requête Supabase et affiche l'erreur éventuelle. */
+async function run(promise, okMsg) {
+  const { data, error } = await promise;
+  if (error) {
+    console.error(error);
+    const denied = /row-level security|permission|policy/i.test(error.message);
+    toast(denied ? "Action non autorisée." : "Erreur : " + error.message, true);
+    return { error };
+  }
+  if (okMsg) toast(okMsg);
+  return { data };
+}
+
+// ------------------------------------------------------------------ état
+if (typeof supabase === "undefined") {
+  document.getElementById("app").replaceChildren(
+    h("p", { class: "center muted", style: "margin-top:3rem" }, "Impossible de charger l'application (pas de connexion ?). Réessaie une fois en ligne."));
+  throw new Error("supabase-js indisponible");
+}
+const sb = supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_KEY);
+const S = {
+  user: null, admin: false, cats: [], membres: new Map(),
+  tab: "calendrier", year: new Date().getFullYear(), month: null,
+  evFilter: "avenir", evCat: "", cFilter: "", cSearch: "", fCat: ""
+};
+const app = document.getElementById("app");
+const me = () => (S.user && S.user.email ? S.user.email.toLowerCase() : "");
+const nomDe = (email) => { const m = S.membres.get((email || "").toLowerCase()); return (m && m.nom) || email || "?"; };
+
+// ------------------------------------------------------------------ connexion
+let booting = false;
+async function boot() {
+  if (booting) return;
+  booting = true;
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!session) return renderLogin();
+    S.user = session.user;
+    const { data: ok } = await sb.rpc("est_membre");
+    if (!ok) return renderRefuse();
+    const { data: adm } = await sb.rpc("est_admin");
+    S.admin = !!adm;
+    await Promise.all([loadCats(), loadMembres()]);
+    renderShell();
+    go(S.tab);
+  } finally { booting = false; }
+}
+sb.auth.onAuthStateChange((evt) => { if (evt === "SIGNED_IN" || evt === "SIGNED_OUT") boot(); });
+
+function renderLogin() {
+  const email = h("input", { type: "email", placeholder: "ton.adresse@mail.com", autocomplete: "email", required: true });
+  const code = h("input", { type: "text", inputmode: "numeric", placeholder: "Code reçu par e-mail (optionnel)", autocomplete: "one-time-code" });
+  const msg = h("p", { class: "muted small" });
+  const send = h("button", { class: "btn", style: "width:100%;margin-top:.8rem", onclick: async () => {
+    if (!email.value.trim()) return;
+    send.disabled = true;
+    const { error } = await sb.auth.signInWithOtp({
+      email: email.value.trim(),
+      options: { emailRedirectTo: location.origin + location.pathname }
+    });
+    send.disabled = false;
+    msg.textContent = error ? "Erreur : " + error.message : "E-mail envoyé. Clique sur le lien reçu, ou saisis le code ci-dessous.";
+  } }, "Recevoir un lien de connexion");
+  const verify = h("button", { class: "btn secondary", style: "width:100%;margin-top:.5rem", onclick: async () => {
+    if (!email.value.trim() || !code.value.trim()) return;
+    const { error } = await sb.auth.verifyOtp({ email: email.value.trim(), token: code.value.trim(), type: "email" });
+    if (error) msg.textContent = "Code invalide ou expiré.";
+  } }, "Valider le code");
+  app.replaceChildren(h("div", { class: "login card" },
+    h("img", { class: "logo", src: "icons/icon-192.png", alt: "" }),
+    h("h2", { class: "center" }, "Relais pour la Vie"),
+    h("p", { class: "center muted" }, "Connexion réservée aux membres de l'équipe."),
+    h("label", {}, "Adresse e-mail"), email, send,
+    h("label", {}, "Code (si tu l'as reçu)"), code, verify, msg));
+}
+
+function renderRefuse() {
+  app.replaceChildren(h("div", { class: "login card center" },
+    h("h2", {}, "Accès non autorisé"),
+    h("p", { class: "muted" }, `${me()} ne figure pas dans la liste des membres. Demande à l'administrateur de l'ajouter.`),
+    h("button", { class: "btn", onclick: () => sb.auth.signOut() }, "Changer de compte")));
+}
+
+async function loadCats() {
+  const { data } = await sb.from("categories").select("nom,ordre").order("ordre").order("nom");
+  S.cats = (data || []).map((c) => c.nom);
+}
+async function loadMembres() {
+  const { data } = await sb.from("membres").select("email,nom,is_admin").order("nom");
+  S.membres = new Map((data || []).map((m) => [m.email.toLowerCase(), m]));
+}
+
+// ------------------------------------------------------------------ structure
+const TABS = [["calendrier", "Calendrier"], ["evenements", "Événements"], ["sondages", "Sondages"],
+              ["contacts", "Contacts"], ["fichiers", "Fichiers"]];
+function renderShell() {
+  const tabs = [...TABS]; if (S.admin) tabs.push(["admin", "Admin"]);
+  app.replaceChildren(
+    h("header", { class: "top" },
+      h("h1", {}, "Relais pour la Vie"),
+      h("div", { class: "row" },
+        h("span", { class: "small" }, nomDe(me())),
+        h("button", { onclick: () => sb.auth.signOut() }, "Quitter"))),
+    h("nav", { class: "tabs", id: "tabs" },
+      tabs.map(([id, label]) => h("button", { "data-tab": id, onclick: () => go(id) }, label))),
+    h("main", { id: "view" }));
+}
+async function go(tab) {
+  S.tab = tab;
+  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  const view = document.getElementById("view");
+  view.replaceChildren(h("p", { class: "muted center" }, "Chargement…"));
+  const fn = { calendrier: viewCalendrier, evenements: viewEvenements, sondages: viewSondages,
+               contacts: viewContacts, fichiers: viewFichiers, admin: viewAdmin }[tab];
+  try { await fn(view); } catch (e) { console.error(e); view.replaceChildren(h("p", { class: "empty" }, "Erreur de chargement.")); }
+}
+const refresh = () => go(S.tab);
+
+function catSelect(value, withAll, label) {
+  const sel = h("select", {}, withAll ? h("option", { value: "" }, label || "Toutes les catégories") : h("option", { value: "" }, "— aucune —"),
+    S.cats.map((c) => h("option", { value: c }, c)));
+  sel.value = value || "";
+  return sel;
+}
+
+// ------------------------------------------------------------------ calendrier
+async function fetchEvents(from, to) {
+  const { data } = await sb.from("evenements").select("*").gte("debut", from.toISOString()).lt("debut", to.toISOString()).order("debut");
+  return data || [];
+}
+function indexByDay(events) {
+  const map = new Map();
+  for (const ev of events) {
+    const start = new Date(ev.debut); start.setHours(0, 0, 0, 0);
+    const end = ev.fin ? new Date(ev.fin) : new Date(ev.debut); end.setHours(0, 0, 0, 0);
+    for (let d = new Date(start), n = 0; d <= end && n < 60; d.setDate(d.getDate() + 1), n++) {
+      const k = keyDay(d);
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(ev);
+    }
+  }
+  return map;
+}
+function monthCells(y, m) {
+  const first = new Date(y, m, 1);
+  const lead = (first.getDay() + 6) % 7;
+  const days = new Date(y, m + 1, 0).getDate();
+  return { lead, days };
+}
+
+async function viewCalendrier(view) {
+  const y = S.year;
+  const events = await fetchEvents(new Date(y - 0, 0, 1), new Date(y + 1, 0, 1));
+  const idx = indexByDay(events);
+  const todayK = keyDay(new Date());
+
+  if (S.month === null) {
+    const grid = h("div", { class: "year-grid" });
+    for (let m = 0; m < 12; m++) {
+      const { lead, days } = monthCells(y, m);
+      const dg = h("div", { class: "dgrid" }, JOURS.map((j) => h("div", { class: "dow" }, j)));
+      for (let i = 0; i < lead; i++) dg.append(h("div", { class: "day out" }));
+      for (let d = 1; d <= days; d++) {
+        const k = `${y}-${pad(m + 1)}-${pad(d)}`;
+        const list = idx.get(k) || [];
+        dg.append(h("button", {
+          class: "day" + (list.length ? " has" : "") + (list.length > 1 ? " many" : "") + (k === todayK ? " today" : ""),
+          onclick: () => openDay(k, list), "aria-label": `${d} ${MOIS[m]}`
+        }, d));
+      }
+      grid.append(h("div", { class: "mini" },
+        h("h3", { onclick: () => { S.month = m; refresh(); } }, MOIS[m]), dg));
+    }
+    view.replaceChildren(
+      h("div", { class: "cal-head" },
+        h("button", { class: "btn secondary small", onclick: () => { S.year--; refresh(); } }, "‹"),
+        h("h2", {}, "Année " + y),
+        h("button", { class: "btn secondary small", onclick: () => { S.year++; refresh(); } }, "›")),
+      grid,
+      h("p", { class: "muted small center", style: "margin-top:.8rem" }, "Touche un mois pour le détail, un jour pour voir ou ajouter un événement."));
+  } else {
+    const m = S.month;
+    const { lead, days } = monthCells(y, m);
+    const dg = h("div", { class: "dgrid month-grid" }, JOURS.map((j) => h("div", { class: "dow" }, j)));
+    for (let i = 0; i < lead; i++) dg.append(h("div", { class: "day out" }));
+    for (let d = 1; d <= days; d++) {
+      const k = `${y}-${pad(m + 1)}-${pad(d)}`;
+      const list = idx.get(k) || [];
+      dg.append(h("button", { class: "day" + (k === todayK ? " today" : ""), onclick: () => openDay(k, list) },
+        h("span", {}, d),
+        list.slice(0, 2).map((e) => h("span", { class: "ev" }, e.titre)),
+        list.length > 2 ? h("span", { class: "more" }, `+${list.length - 2}`) : null));
+    }
+    view.replaceChildren(
+      h("div", { class: "cal-head" },
+        h("button", { class: "btn secondary small", onclick: () => { if (S.month === 0) { S.month = 11; S.year--; } else S.month--; refresh(); } }, "‹"),
+        h("h2", { style: "text-transform:capitalize" }, `${MOIS[m]} ${y}`),
+        h("button", { class: "btn secondary small", onclick: () => { if (S.month === 11) { S.month = 0; S.year++; } else S.month++; refresh(); } }, "›")),
+      dg,
+      h("p", { style: "margin-top:.8rem" }, h("button", { class: "btn secondary", onclick: () => { S.month = null; refresh(); } }, "← Vue année")));
+  }
+
+  function openDay(k, list) {
+    const body = h("div", {},
+      list.length ? list.map((e) => eventCard(e, () => { close(); })) : h("p", { class: "muted" }, "Aucun événement ce jour."),
+      h("button", { class: "btn", style: "margin-top:.5rem;width:100%", onclick: () => { close(); eventForm(null, k); } }, "+ Ajouter un événement"));
+    const close = modal(fmtDate(k + "T12:00:00"), body);
+  }
+}
+
+// ------------------------------------------------------------------ événements
+function eventCard(ev, beforeOpen) {
+  const d = new Date(ev.debut);
+  return h("div", { class: "card click row", onclick: () => { if (beforeOpen) beforeOpen(); eventDetail(ev.id); } },
+    h("div", { class: "ev-date" }, h("b", {}, d.getDate()), h("span", {}, MOIS[d.getMonth()].slice(0, 4))),
+    h("div", { class: "grow" },
+      h("strong", {}, ev.titre),
+      h("div", { class: "muted small" }, ev.journee ? "Journée entière" : fmtTime(ev.debut) + (ev.fin ? " – " + fmtTime(ev.fin) : ""),
+        ev.lieu ? " · " + ev.lieu : ""),
+      ev.categorie ? h("span", { class: "chip" }, ev.categorie) : null));
+}
+
+async function viewEvenements(view) {
+  const now = new Date(); now.setHours(0, 0, 0, 0);
+  let q = sb.from("evenements").select("*");
+  if (S.evFilter === "avenir") q = q.gte("debut", now.toISOString()).order("debut");
+  else if (S.evFilter === "passes") q = q.lt("debut", now.toISOString()).order("debut", { ascending: false });
+  else q = q.order("debut");
+  if (S.evCat) q = q.eq("categorie", S.evCat);
+  const { data } = await q;
+  const list = data || [];
+  const filt = (id, label) => h("button", { class: S.evFilter === id ? "active" : "", onclick: () => { S.evFilter = id; refresh(); } }, label);
+  const sel = catSelect(S.evCat, true); sel.onchange = () => { S.evCat = sel.value; refresh(); };
+  view.replaceChildren(
+    h("div", { class: "row between", style: "margin-bottom:.6rem" },
+      h("h2", { style: "margin:0" }, "Événements"),
+      h("button", { class: "btn", onclick: () => eventForm(null) }, "+ Nouveau")),
+    h("div", { class: "chips" }, filt("avenir", "À venir"), filt("passes", "Passés"), filt("tous", "Tous")),
+    sel,
+    h("div", { style: "margin-top:.7rem" },
+      list.length ? list.map((e) => eventCard(e)) : h("p", { class: "empty" }, "Aucun événement.")));
+}
+
+function eventForm(ev, presetDay) {
+  const isNew = !ev;
+  const titre = h("input", { type: "text", value: ev ? ev.titre : "", required: true });
+  const cat = catSelect(ev ? ev.categorie : "", false);
+  const journee = h("input", { type: "checkbox", checked: ev ? ev.journee : false });
+  const debut = h("input", { type: "datetime-local" });
+  const fin = h("input", { type: "datetime-local" });
+  const lieu = h("input", { type: "text", value: ev ? ev.lieu || "" : "" });
+  const desc = h("textarea", {}, ev ? ev.description || "" : "");
+  const setType = () => { debut.type = fin.type = journee.checked ? "date" : "datetime-local"; };
+  setType();
+  if (ev) { debut.value = toLocalInput(ev.debut, ev.journee); fin.value = ev.fin ? toLocalInput(ev.fin, ev.journee) : ""; }
+  else if (presetDay) { debut.value = journee.checked ? presetDay : presetDay + "T18:00"; }
+  journee.onchange = () => {
+    const d = debut.value ? debut.value.slice(0, 10) : "", f = fin.value ? fin.value.slice(0, 10) : "";
+    setType();
+    debut.value = d ? (journee.checked ? d : d + "T09:00") : "";
+    fin.value = f ? (journee.checked ? f : f + "T10:00") : "";
+  };
+  const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
+    if (!titre.value.trim() || !debut.value) { toast("Titre et date de début requis.", true); return; }
+    const toIso = (v) => v ? new Date(journee.checked ? v + "T00:00:00" : v).toISOString() : null;
+    const row = {
+      titre: titre.value.trim(), categorie: cat.value || null, journee: journee.checked,
+      debut: toIso(debut.value), fin: toIso(fin.value), lieu: lieu.value.trim() || null, description: desc.value.trim() || null
+    };
+    if (row.fin && row.fin < row.debut) { toast("La fin précède le début.", true); return; }
+    save.disabled = true;
+    const { error } = isNew ? await run(sb.from("evenements").insert(row), "Événement ajouté")
+                            : await run(sb.from("evenements").update(row).eq("id", ev.id), "Événement modifié");
+    save.disabled = false;
+    if (!error) { close(); refresh(); }
+  } }, "Enregistrer");
+  const close = modal(isNew ? "Nouvel événement" : "Modifier l'événement", h("div", {},
+    h("label", {}, "Titre"), titre, h("label", {}, "Catégorie"), cat,
+    h("label", { class: "inline" }, journee, "Journée entière"),
+    h("label", {}, "Début"), debut, h("label", {}, "Fin (optionnel)"), fin,
+    h("label", {}, "Lieu"), lieu, h("label", {}, "Description"), desc, save));
+}
+
+async function eventDetail(id) {
+  const [{ data: ev }, { data: pres }, { data: polls }] = await Promise.all([
+    sb.from("evenements").select("*").eq("id", id).single(),
+    sb.from("presences").select("*").eq("evenement_id", id),
+    sb.from("sondages").select("id,question").eq("evenement_id", id)
+  ]);
+  if (!ev) { toast("Événement introuvable.", true); return; }
+  const mine = (pres || []).find((p) => p.email.toLowerCase() === me());
+  const box = h("div", {});
+  const draw = (presList) => {
+    const my = presList.find((p) => p.email.toLowerCase() === me());
+    const group = (r) => presList.filter((p) => p.reponse === r).map((p) => nomDe(p.email));
+    const btn = (r, label) => h("button", { class: "btn secondary " + r + (my && my.reponse === r ? " on" : ""), onclick: async () => {
+      const { error } = await run(sb.from("presences").upsert({ evenement_id: id, email: me(), reponse: r }, { onConflict: "evenement_id,email" }));
+      if (!error) {
+        const next = presList.filter((p) => p.email.toLowerCase() !== me()).concat([{ evenement_id: id, email: me(), reponse: r }]);
+        draw(next);
+      }
+    } }, label);
+    box.replaceChildren(
+      h("h3", {}, "Ma présence"),
+      h("div", { class: "row rsvp" }, btn("oui", "Présent"), btn("peut-etre", "Peut-être"), btn("non", "Absent")),
+      [["oui", "Présents"], ["peut-etre", "Peut-être"], ["non", "Absents"]].map(([r, label]) => {
+        const g = group(r);
+        return g.length ? h("p", { class: "small" }, h("strong", {}, `${label} (${g.length}) : `), g.join(", ")) : null;
+      }));
+  };
+  draw(pres || []);
+  const body = h("div", {},
+    ev.categorie ? h("span", { class: "chip" }, ev.categorie) : null,
+    h("p", {}, h("strong", {}, fmtDate(ev.debut)), ev.journee ? " · journée entière" : " · " + fmtTime(ev.debut) + (ev.fin ? " – " + fmtTime(ev.fin) : "")),
+    ev.lieu ? h("p", {}, "📍 ", h("a", { href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(ev.lieu), target: "_blank", rel: "noopener" }, ev.lieu)) : null,
+    ev.description ? h("p", { style: "white-space:pre-wrap" }, ev.description) : null,
+    box,
+    (polls || []).length ? h("div", {}, h("h3", {}, "Sondages liés"), polls.map((p) => h("p", {}, "• " + p.question))) : null,
+    h("div", { class: "row", style: "margin-top:1rem" },
+      h("button", { class: "btn secondary", onclick: () => { close(); eventForm(ev); } }, "Modifier"),
+      h("button", { class: "btn secondary", onclick: () => { close(); pollForm(ev.id); } }, "+ Sondage"),
+      S.admin ? h("button", { class: "btn danger", onclick: async () => {
+        if (!confirm("Supprimer cet événement ?")) return;
+        const { error } = await run(sb.from("evenements").delete().eq("id", id), "Événement supprimé");
+        if (!error) { close(); refresh(); }
+      } }, "Supprimer") : null));
+  const close = modal(ev.titre, body);
+}
+
+// ------------------------------------------------------------------ sondages
+async function viewSondages(view) {
+  const [{ data: polls }, { data: votes }] = await Promise.all([
+    sb.from("sondages").select("*, evenements(titre)").order("created_at", { ascending: false }),
+    sb.from("votes").select("*")
+  ]);
+  const list = polls || [];
+  const cards = list.map((p) => pollCard(p, (votes || []).filter((v) => v.sondage_id === p.id)));
+  view.replaceChildren(
+    h("div", { class: "row between", style: "margin-bottom:.6rem" },
+      h("h2", { style: "margin:0" }, "Sondages"),
+      h("button", { class: "btn", onclick: () => pollForm(null) }, "+ Nouveau")),
+    cards.length ? cards : h("p", { class: "empty" }, "Aucun sondage."));
+}
+
+function pollCard(p, votes) {
+  const opts = Array.isArray(p.options) ? p.options : [];
+  const total = votes.length;
+  const mine = votes.find((v) => v.email.toLowerCase() === me());
+  const card = h("div", { class: "card" });
+  const draw = (vs) => {
+    const myVote = vs.find((v) => v.email.toLowerCase() === me());
+    card.replaceChildren(
+      h("div", { class: "row between" },
+        h("strong", {}, p.question),
+        p.clos ? h("span", { class: "chip" }, "Clos") : null),
+      p.evenements ? h("div", { class: "muted small" }, "Événement : " + p.evenements.titre) : null,
+      opts.map((o, i) => {
+        const n = vs.filter((v) => v.choix === i).length;
+        const pct = vs.length ? Math.round((n / vs.length) * 100) : 0;
+        const who = vs.filter((v) => v.choix === i).map((v) => nomDe(v.email)).join(", ");
+        return h("button", { class: "opt" + (myVote && myVote.choix === i ? " mine" : ""), disabled: p.clos, onclick: async () => {
+          const { error } = await run(sb.from("votes").upsert({ sondage_id: p.id, email: me(), choix: i }, { onConflict: "sondage_id,email" }));
+          if (!error) draw(vs.filter((v) => v.email.toLowerCase() !== me()).concat([{ sondage_id: p.id, email: me(), choix: i }]));
+        } },
+          h("div", { class: "row between" }, h("span", {}, o), h("span", { class: "muted small" }, `${n} · ${pct}%`)),
+          h("div", { class: "bar" }, h("i", { style: `width:${pct}%` })),
+          who ? h("div", { class: "muted small" }, who) : null);
+      }),
+      h("div", { class: "row small muted", style: "margin-top:.5rem" }, `${vs.length} vote(s)`,
+        (S.admin || (p.cree_par || "").toLowerCase() === me()) ?
+          h("button", { class: "btn secondary small", onclick: async () => {
+            const { error } = await run(sb.from("sondages").update({ clos: !p.clos }).eq("id", p.id), p.clos ? "Sondage rouvert" : "Sondage clos");
+            if (!error) refresh();
+          } }, p.clos ? "Rouvrir" : "Clore") : null,
+        S.admin ? h("button", { class: "btn danger small", onclick: async () => {
+          if (!confirm("Supprimer ce sondage et ses votes ?")) return;
+          const { error } = await run(sb.from("sondages").delete().eq("id", p.id), "Sondage supprimé");
+          if (!error) refresh();
+        } }, "Supprimer") : null));
+  };
+  draw(votes);
+  return card;
+}
+
+async function pollForm(eventId) {
+  const { data: evs } = await sb.from("evenements").select("id,titre,debut").order("debut", { ascending: false }).limit(60);
+  const q = h("input", { type: "text", required: true });
+  const opts = h("textarea", { placeholder: "Une option par ligne (2 minimum)" });
+  const evSel = h("select", {}, h("option", { value: "" }, "— aucun —"),
+    (evs || []).map((e) => h("option", { value: e.id }, `${new Date(e.debut).toLocaleDateString("fr-FR")} · ${e.titre}`)));
+  evSel.value = eventId || "";
+  const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
+    const options = opts.value.split("\n").map((s) => s.trim()).filter(Boolean);
+    if (!q.value.trim() || options.length < 2) { toast("Une question et au moins 2 options.", true); return; }
+    save.disabled = true;
+    const { error } = await run(sb.from("sondages").insert({ question: q.value.trim(), options, evenement_id: evSel.value || null }), "Sondage créé");
+    save.disabled = false;
+    if (!error) { close(); go("sondages"); }
+  } }, "Créer le sondage");
+  const close = modal("Nouveau sondage", h("div", {}, h("label", {}, "Question"), q, h("label", {}, "Options"), opts,
+    h("label", {}, "Lié à un événement (optionnel)"), evSel, save));
+}
+
+// ------------------------------------------------------------------ contacts
+async function viewContacts(view) {
+  const { data } = await sb.from("contacts").select("*").order("nom");
+  let list = data || [];
+  if (S.cFilter) list = list.filter((c) => c.categorie === S.cFilter);
+  const s = S.cSearch.toLowerCase();
+  if (s) list = list.filter((c) => [c.nom, c.organisation, c.email, c.telephone, c.adresse, c.notes].some((v) => (v || "").toLowerCase().includes(s)));
+  const sel = catSelect(S.cFilter, true); sel.onchange = () => { S.cFilter = sel.value; refresh(); };
+  const search = h("input", { type: "search", placeholder: "Rechercher…", value: S.cSearch });
+  search.addEventListener("change", () => { S.cSearch = search.value; refresh(); });
+  view.replaceChildren(
+    h("div", { class: "row between", style: "margin-bottom:.6rem" },
+      h("h2", { style: "margin:0" }, "Contacts"),
+      h("button", { class: "btn", onclick: () => contactForm(null) }, "+ Nouveau")),
+    h("div", { class: "row" }, h("div", { class: "grow" }, search), h("div", { class: "grow" }, sel)),
+    h("div", { style: "margin-top:.7rem" },
+      list.length ? list.map(contactCard) : h("p", { class: "empty" }, "Aucun contact.")));
+}
+
+function contactCard(c) {
+  return h("div", { class: "card" },
+    h("div", { class: "row between" },
+      h("strong", {}, c.nom), c.categorie ? h("span", { class: "chip" }, c.categorie) : null),
+    c.organisation ? h("div", { class: "muted small" }, c.organisation) : null,
+    c.telephone ? h("div", {}, "📞 ", h("a", { href: "tel:" + c.telephone.replace(/[^\d+]/g, "") }, c.telephone)) : null,
+    c.email ? h("div", {}, "✉️ ", h("a", { href: "mailto:" + c.email }, c.email)) : null,
+    c.adresse ? h("div", {}, "📍 ", h("a", { href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(c.adresse), target: "_blank", rel: "noopener" }, c.adresse)) : null,
+    c.notes ? h("div", { class: "muted small", style: "white-space:pre-wrap" }, c.notes) : null,
+    h("div", { class: "row", style: "margin-top:.5rem" },
+      h("button", { class: "btn secondary small", onclick: () => contactForm(c) }, "Modifier"),
+      S.admin ? h("button", { class: "btn danger small", onclick: async () => {
+        if (!confirm("Supprimer ce contact ?")) return;
+        const { error } = await run(sb.from("contacts").delete().eq("id", c.id), "Contact supprimé");
+        if (!error) refresh();
+      } }, "Supprimer") : null));
+}
+
+function contactForm(c) {
+  const f = {
+    nom: h("input", { type: "text", value: c ? c.nom : "" }), organisation: h("input", { type: "text", value: c ? c.organisation || "" : "" }),
+    categorie: catSelect(c ? c.categorie : "", false),
+    telephone: h("input", { type: "tel", value: c ? c.telephone || "" : "" }), email: h("input", { type: "email", value: c ? c.email || "" : "" }),
+    adresse: h("input", { type: "text", value: c ? c.adresse || "" : "" }), notes: h("textarea", {}, c ? c.notes || "" : "")
+  };
+  const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
+    if (!f.nom.value.trim()) { toast("Le nom est requis.", true); return; }
+    const row = {};
+    for (const [k, el] of Object.entries(f)) row[k] = el.value.trim() || null;
+    row.nom = f.nom.value.trim();
+    save.disabled = true;
+    const { error } = c ? await run(sb.from("contacts").update(row).eq("id", c.id), "Contact modifié")
+                        : await run(sb.from("contacts").insert(row), "Contact ajouté");
+    save.disabled = false;
+    if (!error) { close(); refresh(); }
+  } }, "Enregistrer");
+  const close = modal(c ? "Modifier le contact" : "Nouveau contact", h("div", {},
+    h("label", {}, "Nom"), f.nom, h("label", {}, "Catégorie"), f.categorie, h("label", {}, "Organisation"), f.organisation,
+    h("label", {}, "Téléphone"), f.telephone, h("label", {}, "E-mail"), f.email,
+    h("label", {}, "Adresse postale"), f.adresse, h("label", {}, "Notes"), f.notes, save));
+}
+
+// ------------------------------------------------------------------ fichiers
+async function viewFichiers(view) {
+  let q = sb.from("fichiers").select("*").order("created_at", { ascending: false });
+  if (S.fCat) q = q.eq("categorie", S.fCat);
+  const { data } = await q;
+  const list = data || [];
+  const chip = (id, label) => h("button", { class: S.fCat === id ? "active" : "", onclick: () => { S.fCat = id; refresh(); } }, label);
+
+  const cat = catSelect(S.fCat, false);
+  const input = h("input", { type: "file", multiple: true });
+  const up = h("button", { class: "btn", style: "width:100%;margin-top:.6rem", onclick: async () => {
+    if (!input.files.length) { toast("Choisis un fichier.", true); return; }
+    if (!cat.value) { toast("Choisis une catégorie.", true); return; }
+    up.disabled = true; up.textContent = "Envoi…";
+    let ok = 0;
+    for (const file of input.files) {
+      if (file.size > 50 * 1024 * 1024) { toast(`${file.name} dépasse 50 Mo.`, true); continue; }
+      const path = `${slug(cat.value)}/${Date.now()}-${slug(file.name)}`;
+      const r1 = await sb.storage.from("fichiers").upload(path, file, { upsert: false, contentType: file.type || undefined });
+      if (r1.error) { toast("Envoi impossible : " + r1.error.message, true); continue; }
+      const r2 = await run(sb.from("fichiers").insert({ categorie: cat.value, nom: file.name, chemin: path, taille: file.size, type_mime: file.type || null }));
+      if (!r2.error) ok++;
+    }
+    up.disabled = false; up.textContent = "Déposer";
+    if (ok) { toast(`${ok} fichier(s) ajouté(s)`); refresh(); }
+  } }, "Déposer");
+
+  view.replaceChildren(
+    h("h2", {}, "Fichiers partagés"),
+    h("div", { class: "chips" }, chip("", "Tous"), S.cats.map((c) => chip(c, c))),
+    h("div", { class: "card" }, h("strong", {}, "Ajouter des fichiers"),
+      h("label", {}, "Catégorie"), cat, h("label", {}, "Fichier(s)"), input, up,
+      h("p", { class: "muted small" }, "Un fichier déposé ne peut pas être écrasé. Seul l'administrateur peut supprimer.")),
+    list.length ? list.map((f) => h("div", { class: "card row between" },
+      h("div", { class: "grow" },
+        h("strong", {}, f.nom),
+        h("div", { class: "muted small" }, [f.categorie, fmtSize(f.taille), nomDe(f.depose_par), new Date(f.created_at).toLocaleDateString("fr-FR")].filter(Boolean).join(" · "))),
+      h("div", { class: "row" },
+        h("button", { class: "btn secondary small", onclick: async () => {
+          const { data: s, error } = await sb.storage.from("fichiers").createSignedUrl(f.chemin, 120, { download: f.nom });
+          if (error) { toast("Téléchargement impossible.", true); return; }
+          window.open(s.signedUrl, "_blank", "noopener");
+        } }, "Ouvrir"),
+        S.admin ? h("button", { class: "btn danger small", onclick: async () => {
+          if (!confirm(`Supprimer « ${f.nom} » ?`)) return;
+          const r1 = await sb.storage.from("fichiers").remove([f.chemin]);
+          if (r1.error) { toast("Suppression impossible.", true); return; }
+          const { error } = await run(sb.from("fichiers").delete().eq("id", f.id), "Fichier supprimé");
+          if (!error) refresh();
+        } }, "Supprimer") : null))) : h("p", { class: "empty" }, "Aucun fichier."));
+}
+
+// ------------------------------------------------------------------ admin
+async function viewAdmin(view) {
+  if (!S.admin) { view.replaceChildren(h("p", { class: "empty" }, "Réservé à l'administrateur.")); return; }
+  await loadMembres();
+  const { data: hist } = await sb.from("historique").select("*").order("le", { ascending: false }).limit(60);
+
+  // membres
+  const email = h("input", { type: "email", placeholder: "adresse e-mail" });
+  const nom = h("input", { type: "text", placeholder: "Prénom Nom" });
+  const adm = h("input", { type: "checkbox" });
+  const membersTable = h("table", { class: "t" },
+    h("tr", {}, h("th", {}, "Nom"), h("th", {}, "E-mail"), h("th", {}, "Admin"), h("th", {}, "")),
+    [...S.membres.values()].map((m) => h("tr", {},
+      h("td", {}, m.nom || ""), h("td", {}, m.email), h("td", {}, m.is_admin ? "oui" : ""),
+      h("td", {}, m.email.toLowerCase() === me() ? "" : h("button", { class: "btn danger small", onclick: async () => {
+        if (!confirm(`Retirer ${m.email} ?`)) return;
+        const { error } = await run(sb.from("membres").delete().eq("email", m.email), "Membre retiré");
+        if (!error) refresh();
+      } }, "Retirer")))));
+
+  // catégories
+  const newCat = h("input", { type: "text", placeholder: "Nouvelle catégorie" });
+
+  view.replaceChildren(
+    h("h2", {}, "Administration"),
+    h("div", { class: "card" }, h("h3", {}, `Membres (${S.membres.size})`), membersTable,
+      h("label", {}, "Ajouter un membre"), email, nom,
+      h("label", { class: "inline" }, adm, "Administrateur"),
+      h("button", { class: "btn", style: "width:100%", onclick: async () => {
+        if (!email.value.trim()) return;
+        const { error } = await run(sb.from("membres").upsert({ email: email.value.trim().toLowerCase(), nom: nom.value.trim() || null, is_admin: adm.checked }), "Membre enregistré");
+        if (!error) refresh();
+      } }, "Ajouter / mettre à jour")),
+    h("div", { class: "card" }, h("h3", {}, "Catégories"),
+      h("div", { class: "chips" }, S.cats.map((c) => h("span", { class: "chip" }, c,
+        h("button", { style: "border:0;background:none;margin-left:.3rem;cursor:pointer", "aria-label": "Supprimer " + c, onclick: async () => {
+          if (!confirm(`Supprimer la catégorie « ${c} » ? Les éléments qui l'utilisent n'auront plus de catégorie.`)) return;
+          const { error } = await run(sb.from("categories").delete().eq("nom", c), "Catégorie supprimée");
+          if (!error) { await loadCats(); refresh(); }
+        } }, "×")))),
+      newCat,
+      h("button", { class: "btn", style: "width:100%;margin-top:.5rem", onclick: async () => {
+        if (!newCat.value.trim()) return;
+        const { error } = await run(sb.from("categories").insert({ nom: newCat.value.trim(), ordre: S.cats.length }), "Catégorie ajoutée");
+        if (!error) { await loadCats(); refresh(); }
+      } }, "Ajouter")),
+    h("div", { class: "card" }, h("h3", {}, "Historique (60 dernières actions)"),
+      (hist || []).length ? (hist || []).map((x) => {
+        const canRestore = x.action === "DELETE" && ["evenements", "contacts", "sondages"].includes(x.table_nom);
+        const label = { INSERT: "Ajout", UPDATE: "Modification", DELETE: "Suppression" }[x.action];
+        const data = x.apres || x.avant || {};
+        const title = data.titre || data.nom || data.question || x.ligne_id;
+        return h("div", { style: "border-bottom:1px solid var(--line);padding:.4rem 0" },
+          h("div", { class: "row between" },
+            h("span", {}, h("strong", {}, label), ` · ${x.table_nom} · ${title}`),
+            canRestore ? h("button", { class: "btn secondary small", onclick: async () => {
+              const { error } = await run(sb.from(x.table_nom).insert(x.avant), "Élément restauré");
+              if (!error) refresh();
+            } }, "Restaurer") : null),
+          h("div", { class: "muted small" }, `${nomDe(x.par)} · ${new Date(x.le).toLocaleString("fr-FR")}`),
+          x.action === "UPDATE" ? h("details", {}, h("summary", { class: "small" }, "Voir l'ancienne version"),
+            h("pre", { class: "json" }, JSON.stringify(x.avant, null, 1))) : null);
+      }) : h("p", { class: "muted" }, "Rien pour l'instant.")));
+}
+
+// ------------------------------------------------------------------ démarrage
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+boot();
