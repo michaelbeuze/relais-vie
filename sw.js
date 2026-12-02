@@ -1,6 +1,6 @@
 // Service worker : met l'application en cache pour un démarrage rapide.
 // Les données (Supabase) ne sont jamais mises en cache ici.
-const CACHE = "relais-vie-v2";
+const CACHE = "relais-vie-v3";
 const SHELL = ["./", "./index.html", "./style.css", "./app.js", "./config.js",
                "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png"];
 

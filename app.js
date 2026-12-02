@@ -76,7 +76,7 @@ if (typeof supabase === "undefined") {
 const sb = supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_KEY);
 const S = {
   user: null, admin: false, cats: [], membres: new Map(),
-  tab: "calendrier", year: new Date().getFullYear(), month: null,
+  tab: "accueil", hubCat: "", hubTab: "evenements", year: new Date().getFullYear(), month: null,
   evFilter: "avenir", evCat: "", cFilter: "", cSearch: "", fCat: ""
 };
 const app = document.getElementById("app");
@@ -147,27 +147,25 @@ async function loadMembres() {
 }
 
 // ------------------------------------------------------------------ structure
-const TABS = [["calendrier", "Calendrier"], ["evenements", "Événements"], ["sondages", "Sondages"],
-              ["contacts", "Contacts"], ["fichiers", "Fichiers"]];
 function renderShell() {
-  const tabs = [...TABS]; if (S.admin) tabs.push(["admin", "Admin"]);
   app.replaceChildren(
     h("header", { class: "top" },
-      h("h1", {}, "Relais pour la Vie"),
+      h("div", { class: "row" },
+        h("button", { id: "back", class: "hidden", "aria-label": "Retour à l'accueil", onclick: () => go("accueil") }, "‹ Accueil"),
+        h("h1", {}, "Relais pour la Vie")),
       h("div", { class: "row" },
         h("span", { class: "small" }, nomDe(me())),
         h("button", { onclick: () => sb.auth.signOut() }, "Quitter"))),
-    h("nav", { class: "tabs", id: "tabs" },
-      tabs.map(([id, label]) => h("button", { "data-tab": id, onclick: () => go(id) }, label))),
     h("main", { id: "view" }));
 }
 async function go(tab) {
   S.tab = tab;
-  document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  document.getElementById("back").classList.toggle("hidden", tab === "accueil");
   const view = document.getElementById("view");
   view.replaceChildren(h("p", { class: "muted center" }, "Chargement…"));
-  const fn = { calendrier: viewCalendrier, evenements: viewEvenements, sondages: viewSondages,
-               contacts: viewContacts, fichiers: viewFichiers, admin: viewAdmin }[tab];
+  window.scrollTo(0, 0);
+  const fn = { accueil: viewAccueil, categorie: viewCategorie, calendrier: viewCalendrier, evenements: viewEvenements,
+               sondages: viewSondages, contacts: viewContacts, fichiers: viewFichiers, admin: viewAdmin }[tab];
   try { await fn(view); } catch (e) { console.error(e); view.replaceChildren(h("p", { class: "empty" }, "Erreur de chargement.")); }
 }
 const refresh = () => go(S.tab);
@@ -177,6 +175,119 @@ function catSelect(value, withAll, label) {
     S.cats.map((c) => h("option", { value: c }, c)));
   sel.value = value || "";
   return sel;
+}
+
+// ------------------------------------------------------------------ accueil
+const inHub = () => S.tab === "categorie";
+const TILE_KEY = "relais_tuiles_v1";
+const ICONES = { "Comptabilité": "💶", "Battants": "🎗️", "Équipes": "👥", "Sponsors": "🤝", "Bénévoles": "🙋",
+                 "Logistique": "🚚", "Cérémonies": "🎊", "Communications": "📣" };
+
+function openGlobal(tab) { S.evCat = ""; S.cFilter = ""; S.fCat = ""; go(tab); }
+function openCat(c) { S.hubCat = c; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
+
+function tileDefs() {
+  const base = [
+    { key: "calendrier", label: "Calendrier", icon: "📅", go: () => openGlobal("calendrier") },
+    { key: "evenements", label: "Événements", icon: "🎉", go: () => openGlobal("evenements") }
+  ];
+  const cats = S.cats.filter((c) => c !== "Événements")
+    .map((c) => ({ key: "cat:" + c, label: c, icon: ICONES[c] || "📁", go: () => openCat(c) }));
+  return base.concat(cats);
+}
+function orderedTiles() {
+  let saved = [];
+  try { saved = JSON.parse(localStorage.getItem(TILE_KEY) || "[]"); } catch (e) { saved = []; }
+  const defs = tileDefs();
+  const rank = (d) => { const i = saved.indexOf(d.key); return i === -1 ? 1000 + defs.indexOf(d) : i; };
+  return defs.slice().sort((a, b) => rank(a) - rank(b));
+}
+
+/** Appui long (0,45 s) sur une tuile, puis glisser pour la déplacer. */
+function enableReorder(grid, onSave) {
+  let timer = null, st = null;
+  const tiles = () => [...grid.querySelectorAll(".tile")];
+  const place = (e) => {
+    const el = st.el;
+    el.style.transform = "none";
+    const r = el.getBoundingClientRect();
+    el.style.transform = `translate(${e.clientX - st.gx - r.left}px, ${e.clientY - st.gy - r.top}px) scale(1.05)`;
+  };
+  const blockScroll = (e) => { if (st && st.on) e.preventDefault(); };
+  const move = (e) => {
+    if (!st) return;
+    if (!st.on) { if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) end(); return; }
+    e.preventDefault();
+    const hit = document.elementsFromPoint(e.clientX, e.clientY)
+      .find((n) => n.classList && n.classList.contains("tile") && n !== st.el);
+    if (hit) {
+      const list = tiles();
+      if (list.indexOf(hit) < list.indexOf(st.el)) grid.insertBefore(st.el, hit);
+      else grid.insertBefore(st.el, hit.nextSibling);
+    }
+    place(e);
+  };
+  function end() {
+    clearTimeout(timer); timer = null;
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", end);
+    window.removeEventListener("pointercancel", end);
+    document.removeEventListener("touchmove", blockScroll);
+    if (st && st.on) {
+      st.el.classList.remove("dragging");
+      st.el.style.transform = "";
+      grid.dataset.block = String(Date.now() + 400);   // évite d'ouvrir la tuile au relâchement
+      onSave(tiles().map((t) => t.dataset.key));
+    }
+    st = null;
+  }
+  grid.addEventListener("pointerdown", (e) => {
+    const el = e.target.closest(".tile");
+    if (!el || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const r = el.getBoundingClientRect();
+    st = { el, x: e.clientX, y: e.clientY, gx: e.clientX - r.left, gy: e.clientY - r.top, on: false };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    document.addEventListener("touchmove", blockScroll, { passive: false });
+    timer = setTimeout(() => {
+      if (!st) return;
+      st.on = true; el.classList.add("dragging");
+      if (navigator.vibrate) navigator.vibrate(25);
+    }, 450);
+  });
+  grid.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
+async function viewAccueil(view) {
+  const grid = h("div", { class: "tiles" },
+    orderedTiles().map((t) => h("button", { class: "tile", "data-key": t.key, onclick: () => {
+      if (Date.now() < Number(grid.dataset.block || 0)) return;
+      t.go();
+    } }, h("span", { class: "ico" }, t.icon), h("span", { class: "lbl" }, t.label))));
+  enableReorder(grid, (keys) => { try { localStorage.setItem(TILE_KEY, JSON.stringify(keys)); } catch (e) { /* ignoré */ } });
+  const link = (label, tab) => h("button", { onclick: () => openGlobal(tab) }, label);
+  view.replaceChildren(h("div", { class: "home" },
+    h("img", { class: "logo-top", src: "logo-relais.png", alt: "", onerror: (e) => e.target.remove() }),
+    h("h1", {}, (window.CONFIG && CONFIG.TITRE) || "Relais pour la Vie"),
+    grid,
+    h("p", { class: "muted small center", style: "margin:.8rem 0 .4rem" }, "Appui long sur une tuile pour la déplacer."),
+    h("div", { class: "chips", style: "justify-content:center" },
+      link("Sondages", "sondages"), link("Tous les contacts", "contacts"), link("Tous les fichiers", "fichiers"),
+      S.admin ? link("Admin", "admin") : null),
+    h("img", { class: "logo-foot", src: "logo-fondation.png", alt: "", onerror: (e) => e.target.remove() })));
+}
+
+/** Page d'une catégorie : ses événements, ses contacts et ses fichiers. */
+async function viewCategorie(view) {
+  const seg = (id, label) => h("button", { class: S.hubTab === id ? "active" : "", onclick: () => { S.hubTab = id; refresh(); } }, label);
+  const box = h("div", {});
+  view.replaceChildren(
+    h("h2", {}, S.hubCat),
+    h("div", { class: "chips" }, seg("evenements", "Événements"), seg("contacts", "Contacts"), seg("fichiers", "Fichiers")),
+    box);
+  const sub = { evenements: viewEvenements, contacts: viewContacts, fichiers: viewFichiers }[S.hubTab];
+  await sub(box);
 }
 
 // ------------------------------------------------------------------ calendrier
@@ -347,10 +458,10 @@ async function viewEvenements(view) {
   const sel = catSelect(S.evCat, true); sel.onchange = () => { S.evCat = sel.value; refresh(); };
   view.replaceChildren(
     h("div", { class: "row between", style: "margin-bottom:.6rem" },
-      h("h2", { style: "margin:0" }, "Événements"),
+      inHub() ? h("span") : h("h2", { style: "margin:0" }, "Événements"),
       h("button", { class: "btn", onclick: () => eventForm(null) }, "+ Nouveau")),
     h("div", { class: "chips" }, filt("avenir", "À venir"), filt("passes", "Passés"), filt("tous", "Tous")),
-    sel,
+    inHub() ? null : sel,
     list.length ? h("button", { class: "btn secondary small", style: "margin-top:.6rem", onclick: () => downloadIcs(list, "evenements-relais.ics") },
       "Exporter cette liste vers mon agenda (.ics)") : null,
     h("div", { style: "margin-top:.7rem" },
@@ -360,7 +471,7 @@ async function viewEvenements(view) {
 function eventForm(ev, presetDay) {
   const isNew = !ev;
   const titre = h("input", { type: "text", value: ev ? ev.titre : "", required: true });
-  const cat = catSelect(ev ? ev.categorie : "", false);
+  const cat = catSelect(ev ? ev.categorie : (inHub() ? S.hubCat : ""), false);
   const journee = h("input", { type: "checkbox", checked: ev ? ev.journee : false });
   const debut = h("input", { type: "datetime-local" });
   const fin = h("input", { type: "datetime-local" });
@@ -533,9 +644,9 @@ async function viewContacts(view) {
   search.addEventListener("change", () => { S.cSearch = search.value; refresh(); });
   view.replaceChildren(
     h("div", { class: "row between", style: "margin-bottom:.6rem" },
-      h("h2", { style: "margin:0" }, "Contacts"),
+      inHub() ? h("span") : h("h2", { style: "margin:0" }, "Contacts"),
       h("button", { class: "btn", onclick: () => contactForm(null) }, "+ Nouveau")),
-    h("div", { class: "row" }, h("div", { class: "grow" }, search), h("div", { class: "grow" }, sel)),
+    h("div", { class: "row" }, h("div", { class: "grow" }, search), inHub() ? null : h("div", { class: "grow" }, sel)),
     h("div", { style: "margin-top:.7rem" },
       list.length ? list.map(contactCard) : h("p", { class: "empty" }, "Aucun contact.")));
 }
@@ -561,7 +672,7 @@ function contactCard(c) {
 function contactForm(c) {
   const f = {
     nom: h("input", { type: "text", value: c ? c.nom : "" }), organisation: h("input", { type: "text", value: c ? c.organisation || "" : "" }),
-    categorie: catSelect(c ? c.categorie : "", false),
+    categorie: catSelect(c ? c.categorie : (inHub() ? S.hubCat : ""), false),
     telephone: h("input", { type: "tel", value: c ? c.telephone || "" : "" }), email: h("input", { type: "email", value: c ? c.email || "" : "" }),
     adresse: h("input", { type: "text", value: c ? c.adresse || "" : "" }), notes: h("textarea", {}, c ? c.notes || "" : "")
   };
@@ -610,8 +721,8 @@ async function viewFichiers(view) {
   } }, "Déposer");
 
   view.replaceChildren(
-    h("h2", {}, "Fichiers partagés"),
-    h("div", { class: "chips" }, chip("", "Tous"), S.cats.map((c) => chip(c, c))),
+    inHub() ? null : h("h2", {}, "Fichiers partagés"),
+    inHub() ? null : h("div", { class: "chips" }, chip("", "Tous"), S.cats.map((c) => chip(c, c))),
     h("div", { class: "card" }, h("strong", {}, "Ajouter des fichiers"),
       h("label", {}, "Catégorie"), cat, h("label", {}, "Fichier(s)"), input, up,
       h("p", { class: "muted small" }, "Un fichier déposé ne peut pas être écrasé. Seul l'administrateur peut supprimer.")),
