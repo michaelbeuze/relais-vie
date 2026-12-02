@@ -22,6 +22,12 @@ function h(tag, attrs, ...kids) {
   }
   return e;
 }
+// replaceChildren : accepte les listes imbriquées et ignore les valeurs vides
+// (sans cela, un tableau ou « null » s'afficherait comme du texte).
+const _replaceChildren = Element.prototype.replaceChildren;
+Element.prototype.replaceChildren = function (...kids) {
+  return _replaceChildren.apply(this, kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
+};
 const pad = (n) => String(n).padStart(2, "0");
 const keyDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const toLocalInput = (iso, dayOnly) => {
