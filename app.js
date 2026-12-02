@@ -104,30 +104,33 @@ async function boot() {
 sb.auth.onAuthStateChange((evt) => { if (evt === "SIGNED_IN" || evt === "SIGNED_OUT") boot(); });
 
 function renderLogin() {
-  const email = h("input", { type: "email", placeholder: "ton.adresse@mail.com", autocomplete: "email", required: true });
-  const code = h("input", { type: "text", inputmode: "numeric", placeholder: "Code reçu par e-mail (optionnel)", autocomplete: "one-time-code" });
-  const msg = h("p", { class: "muted small" });
-  const send = h("button", { class: "btn", style: "width:100%;margin-top:.8rem", onclick: async () => {
-    if (!email.value.trim()) return;
-    send.disabled = true;
+  const email = h("input", { type: "email", placeholder: "ton.adresse@mail.com", autocomplete: "username", required: true });
+  const pass = h("input", { type: "password", placeholder: "Mot de passe", autocomplete: "current-password" });
+  const msg = h("p", { class: "muted small", role: "status" });
+  const login = h("button", { class: "btn", style: "width:100%;margin-top:.8rem", onclick: async () => {
+    if (!email.value.trim() || !pass.value) { msg.textContent = "Saisis ton e-mail et ton mot de passe."; return; }
+    login.disabled = true;
+    const { error } = await sb.auth.signInWithPassword({ email: email.value.trim(), password: pass.value });
+    login.disabled = false;
+    if (error) msg.textContent = /invalid/i.test(error.message) ? "E-mail ou mot de passe incorrect." : "Erreur : " + error.message;
+  } }, "Se connecter");
+  pass.addEventListener("keydown", (e) => { if (e.key === "Enter") login.click(); });
+  const magic = h("button", { class: "btn secondary", style: "width:100%;margin-top:.8rem", onclick: async () => {
+    if (!email.value.trim()) { msg.textContent = "Saisis d'abord ton e-mail."; return; }
+    magic.disabled = true;
     const { error } = await sb.auth.signInWithOtp({
       email: email.value.trim(),
       options: { emailRedirectTo: location.origin + location.pathname }
     });
-    send.disabled = false;
-    msg.textContent = error ? "Erreur : " + error.message : "E-mail envoyé. Clique sur le lien reçu, ou saisis le code ci-dessous.";
-  } }, "Recevoir un lien de connexion");
-  const verify = h("button", { class: "btn secondary", style: "width:100%;margin-top:.5rem", onclick: async () => {
-    if (!email.value.trim() || !code.value.trim()) return;
-    const { error } = await sb.auth.verifyOtp({ email: email.value.trim(), token: code.value.trim(), type: "email" });
-    if (error) msg.textContent = "Code invalide ou expiré.";
-  } }, "Valider le code");
+    magic.disabled = false;
+    msg.textContent = error ? "Erreur : " + error.message : "E-mail envoyé : clique sur le lien reçu.";
+  } }, "Recevoir un lien par e-mail à la place");
   app.replaceChildren(h("div", { class: "login card" },
     h("img", { class: "logo", src: "icons/icon-192.png", alt: "" }),
     h("h2", { class: "center" }, "Relais pour la Vie"),
     h("p", { class: "center muted" }, "Connexion réservée aux membres de l'équipe."),
-    h("label", {}, "Adresse e-mail"), email, send,
-    h("label", {}, "Code (si tu l'as reçu)"), code, verify, msg));
+    h("label", {}, "Adresse e-mail"), email,
+    h("label", {}, "Mot de passe"), pass, login, magic, msg));
 }
 
 function renderRefuse() {
@@ -175,6 +178,24 @@ function catSelect(value, withAll, label) {
     S.cats.map((c) => h("option", { value: c }, c)));
   sel.value = value || "";
   return sel;
+}
+
+function accountForm() {
+  const p1 = h("input", { type: "password", autocomplete: "new-password", placeholder: "Nouveau mot de passe (8 caractères minimum)" });
+  const p2 = h("input", { type: "password", autocomplete: "new-password", placeholder: "Répète le mot de passe" });
+  const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
+    if (p1.value.length < 8) { toast("8 caractères minimum.", true); return; }
+    if (p1.value !== p2.value) { toast("Les deux mots de passe sont différents.", true); return; }
+    save.disabled = true;
+    const { error } = await sb.auth.updateUser({ password: p1.value });
+    save.disabled = false;
+    if (error) { toast("Erreur : " + error.message, true); return; }
+    toast("Mot de passe modifié");
+    close();
+  } }, "Changer le mot de passe");
+  const close = modal("Mon compte", h("div", {},
+    h("p", {}, "Connecté en tant que ", h("strong", {}, me())),
+    h("label", {}, "Nouveau mot de passe"), p1, h("label", {}, "Confirmation"), p2, save));
 }
 
 // ------------------------------------------------------------------ accueil
@@ -274,6 +295,7 @@ async function viewAccueil(view) {
     h("p", { class: "muted small center", style: "margin:.8rem 0 .4rem" }, "Appui long sur une tuile pour la déplacer."),
     h("div", { class: "chips", style: "justify-content:center" },
       link("Sondages", "sondages"), link("Tous les contacts", "contacts"), link("Tous les fichiers", "fichiers"),
+      h("button", { onclick: accountForm }, "Mon compte"),
       S.admin ? link("Admin", "admin") : null),
     h("img", { class: "logo-foot", src: "logo-fondation.png", alt: "", onerror: (e) => e.target.remove() })));
 }
