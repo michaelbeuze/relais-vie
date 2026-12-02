@@ -214,7 +214,6 @@ const inHub = () => S.tab === "categorie";
 const TILE_KEY = "relais_tuiles_v1";
 const PALETTE = [["Bleu clair", "#00bfff"], ["Vert", "#6fcf2f"], ["Orange", "#ff8a1a"], ["Rose", "#ff4fa3"], ["Jaune", "#ffd60a"], ["Violet", "#a259ff"], ["Rouge", "#ff4d4d"], ["Blanc", "#ffffff"]];
 const tileName = (key, def) => (S.tuiles[key] && S.tuiles[key].nom) || def;
-const evtLabel = () => tileName("evenements", "Activités"); // nom affiché pour les événements
 
 function openGlobal(tab) { S.evCat = ""; S.cFilter = ""; S.fCat = ""; S.parent = "accueil"; go(tab); }
 function openFromAgenda(tab) {
@@ -229,10 +228,9 @@ function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.equipe = null; S.hub
 
 function tileDefs() {
   const base = [
-    { key: "calendrier", label: tileName("calendrier", "Calendrier"), go: () => openGlobal("agenda") },
-    { key: "evenements", label: evtLabel(), go: () => openGlobal("evenements") }
+    { key: "calendrier", label: tileName("calendrier", "Calendrier"), go: () => openGlobal("agenda") }
   ];
-  const cats = S.cats.filter((c) => c !== "Événements" && c !== "Activités" && c !== evtLabel())
+  const cats = S.cats
     .map((c) => ({ key: "cat:" + c, label: c, go: () => openCat(c) }));
   return base.concat(cats).map((d, i) => ({ ...d, color: "c" + (i % 3) }));
 }
@@ -388,7 +386,7 @@ async function viewCategorie(view) {
   const box = h("div", {});
   view.replaceChildren(
     h("h2", {}, S.hubCat),
-    h("div", { class: "chips" }, seg("evenements", evtLabel()), seg("contacts", "Contacts"), seg("fichiers", "Fichiers")),
+    h("div", { class: "chips" }, seg("evenements", "Événements"), seg("contacts", "Contacts"), seg("fichiers", "Fichiers")),
     box);
   const sub = { evenements: viewEvenements, contacts: viewContacts, fichiers: viewFichiers }[S.hubTab];
   await sub(box);
@@ -562,7 +560,7 @@ async function viewEvenements(view) {
   const sel = catSelect(S.evCat, true); sel.onchange = () => { S.evCat = sel.value; refresh(); };
   view.replaceChildren(
     h("div", { class: "row between", style: "margin-bottom:.6rem" },
-      inHub() ? h("span") : h("h2", { style: "margin:0" }, evtLabel()),
+      inHub() ? h("span") : h("h2", { style: "margin:0" }, "Événements"),
       h("button", { class: "btn", onclick: () => eventForm(null) }, "+ Nouveau")),
     h("div", { class: "chips" }, filt("avenir", "À venir"), filt("passes", "Passés"), filt("tous", "Tous")),
     inHub() ? null : sel,
