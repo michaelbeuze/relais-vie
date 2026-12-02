@@ -238,3 +238,9 @@ main .opt .bar { background: var(--accent-soft); }
 /* Liste des équipes : lignes cliquables */
 .card.clickable { cursor: pointer; }
 .card.clickable:active { opacity: .8; }
+
+/* Notes et à faire */
+.todo { display: flex; align-items: center; gap: .6rem; padding: .45rem 0; border-bottom: 1px solid rgba(128,128,128,.25); }
+.todo input[type=checkbox] { width: 1.3rem; height: 1.3rem; flex: none; margin: 0; }
+.todo .todo-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; cursor: text; }
+.todo.done .todo-txt { text-decoration: line-through; opacity: .55; }

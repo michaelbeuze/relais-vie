@@ -594,6 +594,7 @@ async function eventDetail(id) {
     await renderFiles(filesBox, data || [], loadEventFiles, true);
   }
   loadEventFiles();
+  const todoSection = todoBlock(id);
   const body = h("div", {},
     ev.categorie ? h("span", { class: "chip" }, ev.categorie) : null,
     h("p", {}, h("strong", {}, fmtDate(ev.debut)), ev.journee ? " · journée entière" : " · " + fmtTime(ev.debut) + (ev.fin ? " – " + fmtTime(ev.fin) : "")),
@@ -601,6 +602,7 @@ async function eventDetail(id) {
     ev.description ? h("p", { style: "white-space:pre-wrap" }, ev.description) : null,
     box,
     (polls || []).length ? h("div", {}, h("h3", {}, "Sondages liés"), polls.map((p) => h("p", {}, "• " + p.question))) : null,
+    todoSection,
     filesSection,
     h("h3", { style: "margin-top:1rem" }, "Ajouter à mon agenda"),
     h("div", { class: "row" },
@@ -615,6 +617,56 @@ async function eventDetail(id) {
         if (!error) { close(); refresh(); }
       } }, "Supprimer") : null));
   const close = modal(ev.titre, body);
+}
+
+// ------------------------------------------------------------------ notes / à faire d'un événement
+/** Liste de tâches à cocher liée à un événement (table "taches" : voir la mise à jour SQL). */
+function todoBlock(evId) {
+  const listBox = h("div", {});
+  const input = h("input", { type: "text", placeholder: "Nouvelle note ou tâche…" });
+  const add = async () => {
+    const texte = input.value.trim();
+    if (!texte) return;
+    input.value = "";
+    const { error } = await run(sb.from("taches").insert({ evenement_id: evId, texte, fait: false }));
+    if (!error) load();
+  };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
+  const section = h("div", {},
+    h("h3", { style: "margin-top:1rem" }, "Notes et à faire"), listBox,
+    h("div", { class: "row", style: "margin-top:.5rem" },
+      h("div", { class: "grow" }, input),
+      h("button", { class: "btn", onclick: add }, "Ajouter")));
+  async function load() {
+    const { data, error } = await sb.from("taches").select("*").eq("evenement_id", evId).order("created_at");
+    if (error) { section.classList.add("hidden"); return; }
+    const items = data || [];
+    const faits = items.filter((t) => t.fait).length;
+    listBox.replaceChildren(items.length
+      ? [h("div", { class: "muted small" }, faits + " / " + items.length + " terminées"), items.map((t) => {
+          const cb = h("input", { type: "checkbox" });
+          cb.checked = !!t.fait;
+          cb.addEventListener("change", async () => {
+            const { error: e } = await run(sb.from("taches").update({ fait: cb.checked }).eq("id", t.id));
+            load(); return e;
+          });
+          return h("div", { class: "todo" + (t.fait ? " done" : "") },
+            cb,
+            h("span", { class: "todo-txt", onclick: async () => {
+              const v = prompt("Modifier la note :", t.texte);
+              if (v === null || !v.trim() || v.trim() === t.texte) return;
+              const { error: e } = await run(sb.from("taches").update({ texte: v.trim() }).eq("id", t.id));
+              if (!e) load();
+            } }, t.texte),
+            S.admin ? h("button", { class: "btn danger small", title: "Supprimer", onclick: async () => {
+              const { error: e } = await run(sb.from("taches").delete().eq("id", t.id));
+              if (!e) load();
+            } }, "×") : null);
+        })]
+      : h("p", { class: "empty" }, "Aucune note."));
+  }
+  load();
+  return section;
 }
 
 // ------------------------------------------------------------------ sondages
