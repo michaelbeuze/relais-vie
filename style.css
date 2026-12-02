@@ -234,3 +234,7 @@ main .opt .bar { background: var(--accent-soft); }
 .thumb.doc { display: flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent-dark);
   font-size: .72rem; font-weight: 700; text-transform: uppercase; cursor: default; }
 .filerow { flex-wrap: nowrap; align-items: center; }
+
+/* Liste des équipes : lignes cliquables */
+.card.clickable { cursor: pointer; }
+.card.clickable:active { opacity: .8; }

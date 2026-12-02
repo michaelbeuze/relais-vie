@@ -218,7 +218,8 @@ function openFromAgenda(tab) {
   S.parent = "agenda";
   go(tab);
 }
-function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
+const CATS_CONTACTS = ["Battants", "Équipes", "Sponsors", "Bénévoles"];
+function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.equipe = null; S.hubTab = CATS_CONTACTS.includes(c) ? "contacts" : "evenements"; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
 
 function tileDefs() {
   const base = [
@@ -696,10 +697,34 @@ async function viewContacts(view) {
   let list = data || [];
   if (S.cFilter) list = list.filter((c) => c.categorie === S.cFilter);
   const s = S.cSearch.toLowerCase();
-  if (s) list = list.filter((c) => [c.nom, c.organisation, c.email, c.telephone, c.adresse, c.notes].some((v) => (v || "").toLowerCase().includes(s)));
+  if (s) list = list.filter((c) => [c.nom, c.organisation, c.email, c.telephone, c.adresse, c.notes, c.equipe, c.reseaux].some((v) => (v || "").toLowerCase().includes(s)));
   const sel = catSelect(S.cFilter, true); sel.onchange = () => { S.cFilter = sel.value; refresh(); };
   const search = h("input", { type: "search", placeholder: "Rechercher…", value: S.cSearch });
   search.addEventListener("change", () => { S.cSearch = search.value; refresh(); });
+  const equipes = inHub() && S.hubCat === "Équipes";
+  // Équipes : liste des équipes, puis fiche avec les capitaines
+  if (equipes && !s) {
+    if (S.equipe) {
+      const caps = list.filter((c) => (c.equipe || "") === S.equipe);
+      return view.replaceChildren(
+        h("div", { class: "row between", style: "margin-bottom:.6rem" },
+          h("button", { class: "btn secondary small", onclick: () => { S.equipe = null; refresh(); } }, "‹ Équipes"),
+          h("button", { class: "btn", onclick: () => contactForm(null, { equipe: S.equipe }) }, "+ Capitaine")),
+        h("h3", { style: "margin:.2rem 0 .6rem" }, S.equipe),
+        caps.length ? caps.map(contactCard) : h("p", { class: "empty" }, "Aucun capitaine."));
+    }
+    const noms = [...new Set(list.map((c) => c.equipe || "Sans équipe"))].sort((a, b) => a.localeCompare(b, "fr"));
+    return view.replaceChildren(
+      h("div", { class: "row between", style: "margin-bottom:.6rem" },
+        h("span"), h("button", { class: "btn", onclick: () => contactForm(null, { equipe: "" }) }, "+ Nouvelle équipe")),
+      h("div", { class: "row" }, h("div", { class: "grow" }, search)),
+      h("div", { style: "margin-top:.7rem" },
+        noms.length ? noms.map((n) => {
+          const nb = list.filter((c) => (c.equipe || "Sans équipe") === n).length;
+          return h("div", { class: "card clickable", onclick: () => { S.equipe = n === "Sans équipe" ? "" : n; refresh(); } },
+            h("div", { class: "row between" }, h("strong", {}, n), h("span", { class: "muted small" }, nb + (nb > 1 ? " capitaines" : " capitaine") + "  ›")));
+        }) : h("p", { class: "empty" }, "Aucune équipe.")));
+  }
   view.replaceChildren(
     h("div", { class: "row between", style: "margin-bottom:.6rem" },
       inHub() ? h("span") : h("h2", { style: "margin:0" }, "Contacts"),
@@ -709,14 +734,21 @@ async function viewContacts(view) {
       list.length ? list.map(contactCard) : h("p", { class: "empty" }, "Aucun contact.")));
 }
 
+function reseauLink(v) {
+  const t = v.trim();
+  return /^https?:\/\//i.test(t) ? h("a", { href: t, target: "_blank", rel: "noopener" }, t) : t;
+}
+
 function contactCard(c) {
   return h("div", { class: "card" },
     h("div", { class: "row between" },
-      h("strong", {}, c.nom), c.categorie ? h("span", { class: "chip" }, c.categorie) : null),
+      h("strong", {}, c.nom), c.categorie && !inHub() ? h("span", { class: "chip" }, c.categorie) : null),
+    c.equipe && !(inHub() && S.hubCat === "Équipes") ? h("div", { class: "muted small" }, "Équipe : " + c.equipe) : null,
     c.organisation ? h("div", { class: "muted small" }, c.organisation) : null,
-    c.telephone ? h("div", {}, "📞 ", h("a", { href: "tel:" + c.telephone.replace(/[^\d+]/g, "") }, c.telephone)) : null,
-    c.email ? h("div", {}, "✉️ ", h("a", { href: "mailto:" + c.email }, c.email)) : null,
-    c.adresse ? h("div", {}, "📍 ", h("a", { href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(c.adresse), target: "_blank", rel: "noopener" }, c.adresse)) : null,
+    c.telephone ? h("div", {}, "Tél. ", h("a", { href: "tel:" + c.telephone.replace(/[^\d+]/g, "") }, c.telephone)) : null,
+    c.email ? h("div", {}, "E-mail ", h("a", { href: "mailto:" + c.email }, c.email)) : null,
+    c.reseaux ? h("div", {}, "Facebook / Instagram ", reseauLink(c.reseaux)) : null,
+    c.adresse ? h("div", {}, h("a", { href: "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(c.adresse), target: "_blank", rel: "noopener" }, c.adresse)) : null,
     c.notes ? h("div", { class: "muted small", style: "white-space:pre-wrap" }, c.notes) : null,
     h("div", { class: "row", style: "margin-top:.5rem" },
       h("button", { class: "btn secondary small", onclick: () => contactForm(c) }, "Modifier"),
@@ -727,17 +759,26 @@ function contactCard(c) {
       } }, "Supprimer") : null));
 }
 
-function contactForm(c) {
+function contactForm(c, pre) {
+  pre = pre || {};
   const f = {
     nom: h("input", { type: "text", value: c ? c.nom : "" }), organisation: h("input", { type: "text", value: c ? c.organisation || "" : "" }),
     categorie: catSelect(c ? c.categorie : (inHub() ? S.hubCat : ""), false),
     telephone: h("input", { type: "tel", value: c ? c.telephone || "" : "" }), email: h("input", { type: "email", value: c ? c.email || "" : "" }),
-    adresse: h("input", { type: "text", value: c ? c.adresse || "" : "" }), notes: h("textarea", {}, c ? c.notes || "" : "")
+    adresse: h("input", { type: "text", value: c ? c.adresse || "" : "" }),
+    equipe: h("input", { type: "text", value: c ? c.equipe || "" : pre.equipe || "" }),
+    reseaux: h("input", { type: "text", placeholder: "Lien ou nom du compte", value: c ? c.reseaux || "" : "" }), notes: h("textarea", {}, c ? c.notes || "" : "")
   };
   const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
     if (!f.nom.value.trim()) { toast("Le nom est requis.", true); return; }
     const row = {};
-    for (const [k, el] of Object.entries(f)) row[k] = el.value.trim() || null;
+    for (const [k, el] of Object.entries(f)) {
+      const v = el.value.trim() || null;
+      // colonnes ajoutées plus tard : on ne les envoie que si elles servent
+      if ((k === "equipe" || k === "reseaux") && !v && !(c && k in c)) continue;
+      row[k] = v;
+    }
+    if (f.categorie.value !== "Équipes" && "equipe" in row) row.equipe = null;
     row.nom = f.nom.value.trim();
     save.disabled = true;
     const { error } = c ? await run(sb.from("contacts").update(row).eq("id", c.id), "Contact modifié")
@@ -745,10 +786,13 @@ function contactForm(c) {
     save.disabled = false;
     if (!error) { close(); refresh(); }
   } }, "Enregistrer");
+  const eqBox = h("div", {}, h("label", {}, "Équipe"), f.equipe);
+  const majEq = () => { eqBox.style.display = f.categorie.value === "Équipes" ? "" : "none"; };
+  f.categorie.addEventListener("change", majEq); majEq();
   const close = modal(c ? "Modifier le contact" : "Nouveau contact", h("div", {},
-    h("label", {}, "Nom"), f.nom, h("label", {}, "Catégorie"), f.categorie, h("label", {}, "Organisation"), f.organisation,
+    h("label", {}, "Nom et prénom"), f.nom, h("label", {}, "Catégorie"), f.categorie, eqBox, h("label", {}, "Organisation"), f.organisation,
     h("label", {}, "Téléphone"), f.telephone, h("label", {}, "E-mail"), f.email,
-    h("label", {}, "Adresse postale"), f.adresse, h("label", {}, "Notes"), f.notes, save));
+    h("label", {}, "Facebook / Instagram"), f.reseaux, h("label", {}, "Adresse postale"), f.adresse, h("label", {}, "Notes"), f.notes, save));
 }
 
 // ------------------------------------------------------------------ fichiers et photos
