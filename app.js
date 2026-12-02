@@ -225,7 +225,7 @@ function openFromAgenda(tab) {
   go(tab);
 }
 const CATS_CONTACTS = ["Comité", "Battants", "Équipes", "Sponsors", "Bénévoles"];
-function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.equipe = null; S.hubTab = CATS_CONTACTS.includes(c) ? "contacts" : "evenements"; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
+function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.equipe = null; S.hubTab = c === "Sponsors" ? "pistes" : CATS_CONTACTS.includes(c) ? "contacts" : "evenements"; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
 
 function tileDefs() {
   const base = [
@@ -386,12 +386,15 @@ async function viewAgenda(view) {
 async function viewCategorie(view) {
   const seg = (id, label) => h("button", { class: S.hubTab === id ? "active" : "", onclick: () => { S.hubTab = id; refresh(); } }, label);
   const box = h("div", {});
+  if (S.hubCat === "Sponsors") { // la tuile Sponsors est directement la liste des propositions
+    view.replaceChildren(h("h2", {}, S.hubCat), box);
+    return viewPistes(box);
+  }
   view.replaceChildren(
     h("h2", {}, S.hubCat),
-    h("div", { class: "chips" }, seg("evenements", "Événements"), seg("contacts", "Contacts"),
-      S.hubCat === "Sponsors" ? seg("pistes", "Pistes") : null, seg("fichiers", "Fichiers")),
+    h("div", { class: "chips" }, seg("evenements", "Événements"), seg("contacts", "Contacts"), seg("fichiers", "Fichiers")),
     box);
-  const sub = { evenements: viewEvenements, contacts: viewContacts, pistes: viewPistes, fichiers: viewFichiers }[S.hubTab];
+  const sub = { evenements: viewEvenements, contacts: viewContacts, fichiers: viewFichiers }[S.hubTab];
   await sub(box);
 }
 
@@ -801,64 +804,67 @@ async function pollForm(eventId) {
     h("label", {}, "Lié à un événement (optionnel)"), evSel, save));
 }
 
-// ------------------------------------------------------------------ pistes de sponsoring
-const STATUTS = [["a_contacter", "À contacter"], ["accepte", "Accepté"], ["refuse", "Refusé"]];
+// ------------------------------------------------------------------ propositions de sponsoring
+const STATUTS = [["accepte", "Accepté"], ["a_contacter", "À contacter"], ["refuse", "Refusé"]]; // ordre d'affichage
 const isRespSponsors = () => S.admin || !!(S.membres.get(me()) && S.membres.get(me()).resp_sponsors);
+const byNom = (a, b) => (a.nom || "").localeCompare(b.nom || "", "fr", { sensitivity: "base" });
 
 async function viewPistes(view) {
-  const { data, error } = await sb.from("pistes").select("*").order("created_at", { ascending: false });
-  if (error) { view.replaceChildren(h("p", { class: "empty" }, "Les pistes ne sont pas encore activées (mise à jour SQL à faire).")); return; }
+  const { data, error } = await sb.from("pistes").select("*");
+  if (error) { view.replaceChildren(h("p", { class: "empty" }, "Les propositions ne sont pas encore activées (mise à jour SQL à faire).")); return; }
   const list = data || [];
   const resp = isRespSponsors();
   view.replaceChildren(
-    h("div", { class: "row between", style: "margin-bottom:.6rem" },
-      h("span", { class: "muted small" }, "Propose le nom d'une personne ou d'une entreprise qui pourrait sponsoriser."),
-      h("button", { class: "btn", onclick: () => pisteForm() }, "+ Proposer")),
-    list.length ? list.map((x) => pisteCard(x, resp)) : h("p", { class: "empty" }, "Aucune piste pour le moment."));
+    h("button", { class: "btn", style: "width:100%;margin-bottom:.8rem", onclick: () => pisteForm() }, "Ajouter une proposition"),
+    list.length ? STATUTS.map(([k, l]) => {
+      const items = list.filter((x) => (x.statut || "a_contacter") === k).sort(byNom);
+      if (!items.length) return null;
+      return h("div", {},
+        h("div", { class: "row", style: "margin:.9rem 0 .4rem;gap:.5rem;align-items:center" },
+          h("span", { class: "pill st-" + k }, l), h("span", { class: "muted small" }, String(items.length))),
+        items.map((x) => pisteCard(x, resp)));
+    }) : h("p", { class: "empty" }, "Aucune proposition pour le moment."));
+}
+
+function reseauLien(v) {
+  const t = v.trim();
+  return /^https?:\/\//i.test(t) ? h("a", { href: t, target: "_blank", rel: "noopener" }, t) : t;
 }
 
 function pisteCard(x, resp) {
   const statut = x.statut || "a_contacter";
   const set = async (st) => { const { error } = await run(sb.from("pistes").update({ statut: st }).eq("id", x.id)); if (!error) refresh(); };
   return h("div", { class: "card" },
-    h("div", { class: "row between" }, h("strong", {}, x.nom),
-      h("span", { class: "pill st-" + statut }, (STATUTS.find((t) => t[0] === statut) || STATUTS[0])[1])),
-    x.remarque ? h("div", { style: "white-space:pre-wrap" }, x.remarque) : null,
+    h("strong", {}, x.nom),
     x.telephone ? h("div", {}, "Tél. ", h("a", { href: "tel:" + x.telephone.replace(/[^\d+]/g, "") }, x.telephone)) : null,
     x.email ? h("div", {}, "E-mail ", h("a", { href: "mailto:" + x.email }, x.email)) : null,
-    h("div", { class: "muted small" }, "Proposé par " + nomDe(x.created_by) + " · " + new Date(x.created_at).toLocaleDateString("fr-BE")),
-    x.contact_id ? h("div", { class: "muted small" }, "Sponsor créé dans la liste des contacts.") : null,
+    x.reseaux ? h("div", {}, "Réseaux sociaux ", reseauLien(x.reseaux)) : null,
+    h("div", { class: "muted small" }, "Proposé par " + nomDe(x.created_by)),
     resp ? h("div", { class: "row", style: "margin-top:.5rem" },
       STATUTS.map(([k, l]) => h("button", { class: "btn secondary small" + (k === statut ? " sel" : ""), onclick: () => set(k) }, l)),
-      !x.contact_id ? h("button", { class: "btn small", onclick: async () => {
-        const row = { nom: x.nom, categorie: "Sponsors", telephone: x.telephone || null, email: x.email || null, notes: x.remarque || null };
-        const { data: c, error } = await run(sb.from("contacts").insert(row).select().single(), "Sponsor créé");
-        if (error || !c) return;
-        const { error: e2 } = await run(sb.from("pistes").update({ contact_id: c.id }).eq("id", x.id));
-        if (!e2) refresh();
-      } }, "Créer le sponsor") : null,
-      S.admin ? h("button", { class: "btn danger small", onclick: async () => {
-        if (!confirm("Supprimer cette piste ?")) return;
-        const { error } = await run(sb.from("pistes").delete().eq("id", x.id), "Piste supprimée");
+      h("button", { class: "btn danger small", onclick: async () => {
+        if (!confirm("Supprimer cette proposition ?")) return;
+        const { error } = await run(sb.from("pistes").delete().eq("id", x.id), "Proposition supprimée");
         if (!error) refresh();
-      } }, "Supprimer") : null) : null);
+      } }, "Supprimer")) : null);
 }
 
 function pisteForm() {
-  const f = { nom: h("input", { type: "text", placeholder: "Entreprise ou personne" }), remarque: h("textarea", { placeholder: "Pourquoi, qui la connaît, etc." }),
-    telephone: h("input", { type: "tel" }), email: h("input", { type: "email" }) };
+  const f = { nom: h("input", { type: "text", placeholder: "Entreprise ou personne" }),
+    telephone: h("input", { type: "tel" }), email: h("input", { type: "email" }),
+    reseaux: h("input", { type: "text", placeholder: "Lien Facebook / Instagram ou nom du compte" }) };
   const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
     if (!f.nom.value.trim()) { toast("Le nom est requis.", true); return; }
     const row = { nom: f.nom.value.trim(), statut: "a_contacter" };
-    for (const k of ["remarque", "telephone", "email"]) if (f[k].value.trim()) row[k] = f[k].value.trim();
+    for (const k of ["telephone", "email", "reseaux"]) if (f[k].value.trim()) row[k] = f[k].value.trim();
     save.disabled = true;
-    const { error } = await run(sb.from("pistes").insert(row), "Piste ajoutée");
+    const { error } = await run(sb.from("pistes").insert(row), "Proposition ajoutée");
     save.disabled = false;
     if (!error) { close(); refresh(); }
   } }, "Enregistrer");
-  const close = modal("Proposer un sponsor", h("div", {},
-    h("label", {}, "Nom"), f.nom, h("label", {}, "Remarque"), f.remarque,
-    h("label", {}, "Téléphone (si connu)"), f.telephone, h("label", {}, "E-mail (si connu)"), f.email, save));
+  const close = modal("Ajouter une proposition", h("div", {},
+    h("label", {}, "Nom"), f.nom, h("label", {}, "Téléphone"), f.telephone, h("label", {}, "E-mail"), f.email,
+    h("label", {}, "Réseaux sociaux"), f.reseaux, save));
 }
 
 // ------------------------------------------------------------------ contacts
