@@ -192,3 +192,12 @@ body.home-bg header.top button { border-color: #ffffff99; }
   .tile { font-size: .86rem; padding: .9rem .8rem; min-height: 6.2rem; }
   .home { padding: 1.3rem .9rem 1.1rem; }
 }
+
+.tiles.one { grid-template-columns: minmax(0, 1fr); }
+.tiles.one .tile { min-height: 7.5rem; font-size: 1.1rem; }
+.tile .sub { font-weight: 500; font-size: .8rem; opacity: .85; line-height: 1.3; }
+header.top button, header.top .small { white-space: nowrap; }
+@media (max-width: 480px) {
+  header.top h1 { display: none; }
+  header.top { min-height: 56px; }
+}

@@ -154,7 +154,7 @@ function renderShell() {
   app.replaceChildren(
     h("header", { class: "top" },
       h("div", { class: "row" },
-        h("button", { id: "back", class: "hidden", "aria-label": "Retour à l'accueil", onclick: () => go("accueil") }, "‹ Accueil"),
+        h("button", { id: "back", class: "hidden", "aria-label": "Retour", onclick: () => go(S.parent || "accueil") }, "‹ Retour"),
         h("h1", {}, "Relais pour la Vie")),
       h("div", { class: "row" },
         h("span", { class: "small" }, nomDe(me())),
@@ -164,11 +164,12 @@ function renderShell() {
 async function go(tab) {
   S.tab = tab;
   document.getElementById("back").classList.toggle("hidden", tab === "accueil");
-  document.body.classList.toggle("home-bg", tab === "accueil");
+  if (tab === "accueil" || tab === "agenda") S.parent = "accueil";
+  document.body.classList.toggle("home-bg", tab === "accueil" || tab === "agenda");
   const view = document.getElementById("view");
   view.replaceChildren(h("p", { class: "muted center" }, "Chargement…"));
   window.scrollTo(0, 0);
-  const fn = { accueil: viewAccueil, categorie: viewCategorie, calendrier: viewCalendrier, evenements: viewEvenements,
+  const fn = { accueil: viewAccueil, agenda: viewAgenda, categorie: viewCategorie, calendrier: viewCalendrier, evenements: viewEvenements,
                sondages: viewSondages, contacts: viewContacts, fichiers: viewFichiers, admin: viewAdmin }[tab];
   try { await fn(view); } catch (e) { console.error(e); view.replaceChildren(h("p", { class: "empty" }, "Erreur de chargement.")); }
 }
@@ -203,12 +204,19 @@ function accountForm() {
 const inHub = () => S.tab === "categorie";
 const TILE_KEY = "relais_tuiles_v1";
 
-function openGlobal(tab) { S.evCat = ""; S.cFilter = ""; S.fCat = ""; go(tab); }
-function openCat(c) { S.hubCat = c; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
+function openGlobal(tab) { S.evCat = ""; S.cFilter = ""; S.fCat = ""; S.parent = "accueil"; go(tab); }
+function openFromAgenda(tab) {
+  S.evCat = ""; S.cFilter = ""; S.fCat = "";
+  if (tab === "evenements") S.evFilter = "avenir";
+  if (tab === "calendrier") S.month = null;
+  S.parent = "agenda";
+  go(tab);
+}
+function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
 
 function tileDefs() {
   const base = [
-    { key: "calendrier", label: "Calendrier", go: () => openGlobal("calendrier") },
+    { key: "calendrier", label: "Calendrier", go: () => openGlobal("agenda") },
     { key: "evenements", label: "Événements", go: () => openGlobal("evenements") }
   ];
   const cats = S.cats.filter((c) => c !== "Événements")
@@ -297,6 +305,17 @@ async function viewAccueil(view) {
       h("button", { onclick: accountForm }, "Mon compte"),
       S.admin ? link("Admin", "admin") : null),
     h("img", { class: "logo-foot", src: "logo-fondation-blanc.png", alt: "", onerror: (e) => e.target.remove() })));
+}
+
+/** Tuile Calendrier : deux choix, la liste des événements à venir ou le calendrier. */
+async function viewAgenda(view) {
+  const choice = (label, sub, color, fn) => h("button", { class: "tile " + color, onclick: fn },
+    h("span", { class: "bar" }), h("span", { class: "lbl" }, label), h("span", { class: "sub" }, sub));
+  view.replaceChildren(h("div", { class: "home" },
+    h("h1", {}, "Calendrier"),
+    h("div", { class: "tiles one" },
+      choice("Liste des événements à venir", "Les prochains rendez-vous, du plus proche au plus lointain", "c0", () => openFromAgenda("evenements")),
+      choice("Calendrier", "Vue de l'année et vue du mois", "c1", () => openFromAgenda("calendrier")))));
 }
 
 /** Page d'une catégorie : ses événements, ses contacts et ses fichiers. */
