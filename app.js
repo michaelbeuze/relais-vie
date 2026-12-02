@@ -309,10 +309,11 @@ function enableReorder(grid, onSave, onMenu) {
     if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 12) st.moved = true;
     const hit = document.elementsFromPoint(e.clientX, e.clientY)
       .find((n) => n.classList && n.classList.contains("tile") && n !== st.el);
-    if (hit) {
-      const list = tiles();
-      if (list.indexOf(hit) < list.indexOf(st.el)) grid.insertBefore(st.el, hit);
-      else grid.insertBefore(st.el, hit.nextSibling);
+    if (hit) { // échange place pour place : la tuile survolée prend l'ancienne place de celle qu'on déplace
+      const a = st.el, aNext = a.nextSibling, bNext = hit.nextSibling;
+      if (aNext === hit) grid.insertBefore(hit, a);
+      else if (bNext === a) grid.insertBefore(a, hit);
+      else { grid.insertBefore(a, bNext); grid.insertBefore(hit, aNext); }
     }
     place(e);
   };
