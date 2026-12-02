@@ -201,3 +201,30 @@ header.top button, header.top .small { white-space: nowrap; }
   header.top h1 { display: none; }
   header.top { min-height: 56px; }
 }
+
+/* ===== Thème bleu sur toutes les pages ===== */
+body { background: linear-gradient(165deg, #0072c6 0%, #2f5fb5 52%, #4e358c 100%) fixed; min-height: 100vh; color: #fff; }
+header.top { background: transparent; }
+header.top button { border-color: #ffffff99; }
+#modal-root .sheet, .login { color: var(--text); }
+main .muted, main .empty { color: #ffffffb8; }
+main a { color: #fff; }
+main .card { background: #ffffff1f; border-color: #ffffff40; color: #fff; box-shadow: 0 6px 16px #00000020; }
+main .card.click:active { background: #ffffff38; }
+main .btn { background: #fff; color: #0059a0; }
+main .btn:active { background: #e3f0fb; }
+main .btn.secondary { background: #ffffff26; color: #fff; border: 1px solid #ffffff66; }
+main .btn.secondary:active { background: #ffffff40; }
+main .btn.danger { background: #c62828; color: #fff; border: 0; }
+main .chips button { background: transparent; color: #fff; border: 1px solid #ffffff80; font-weight: 600; }
+main .chips button.active { background: #fff; color: #0059a0; border-color: #fff; }
+main .chip { background: #ffffff2e; color: #fff; }
+main .ev-date { background: #ffffff26; }
+main .ev-date b, main .ev-date span { color: #fff; }
+main input, main select, main textarea { color: var(--text); background: #fff; }
+main table.t th, main table.t td { border-bottom-color: #ffffff40; }
+main pre.json { color: var(--text); }
+main .opt, main .mini, main .month-grid .day { color: var(--text); }
+main .opt .muted { color: var(--muted); }
+main .bar { background: #ffffff33; }
+main .opt .bar { background: var(--accent-soft); }
