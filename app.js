@@ -218,7 +218,7 @@ function openFromAgenda(tab) {
   S.parent = "agenda";
   go(tab);
 }
-const CATS_CONTACTS = ["Battants", "Équipes", "Sponsors", "Bénévoles"];
+const CATS_CONTACTS = ["Comité", "Battants", "Équipes", "Sponsors", "Bénévoles"];
 function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.equipe = null; S.hubTab = CATS_CONTACTS.includes(c) ? "contacts" : "evenements"; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
 
 function tileDefs() {
@@ -744,12 +744,42 @@ async function pollForm(eventId) {
 }
 
 // ------------------------------------------------------------------ contacts
+/** Liste des fonctions du comité (table "fonctions" : voir la mise à jour SQL). */
+async function loadFonctions() {
+  const { data, error } = await sb.from("fonctions").select("*").order("nom");
+  return error ? null : (data || []);
+}
+function fonctionsModal(onClose) {
+  const box = h("div", {});
+  const input = h("input", { type: "text", placeholder: "Nouvelle fonction (ex. Trésorier)" });
+  const add = async () => {
+    const nom = input.value.trim();
+    if (!nom) return;
+    const { error } = await run(sb.from("fonctions").insert({ nom }));
+    if (!error) { input.value = ""; load(); }
+  };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
+  async function load() {
+    const list = (await loadFonctions()) || [];
+    box.replaceChildren(list.length ? list.map((f) => h("div", { class: "todo" },
+      h("span", { class: "todo-txt" }, f.nom),
+      S.admin ? h("button", { class: "btn danger small", onclick: async () => {
+        const { error } = await run(sb.from("fonctions").delete().eq("id", f.id));
+        if (!error) load();
+      } }, "×") : null)) : h("p", { class: "empty" }, "Aucune fonction."));
+  }
+  load();
+  const close = modal("Fonctions du comité", h("div", {}, box,
+    h("div", { class: "row", style: "margin-top:.6rem" }, h("div", { class: "grow" }, input), h("button", { class: "btn", onclick: add }, "Ajouter"))));
+  return close;
+}
+
 async function viewContacts(view) {
   const { data } = await sb.from("contacts").select("*").order("nom");
   let list = data || [];
   if (S.cFilter) list = list.filter((c) => c.categorie === S.cFilter);
   const s = S.cSearch.toLowerCase();
-  if (s) list = list.filter((c) => [c.nom, c.organisation, c.email, c.telephone, c.adresse, c.notes, c.equipe, c.reseaux].some((v) => (v || "").toLowerCase().includes(s)));
+  if (s) list = list.filter((c) => [c.nom, c.organisation, c.email, c.telephone, c.adresse, c.notes, c.equipe, c.reseaux, c.fonction].some((v) => (v || "").toLowerCase().includes(s)));
   const sel = catSelect(S.cFilter, true); sel.onchange = () => { S.cFilter = sel.value; refresh(); };
   const search = h("input", { type: "search", placeholder: "Rechercher…", value: S.cSearch });
   search.addEventListener("change", () => { S.cSearch = search.value; refresh(); });
@@ -780,7 +810,9 @@ async function viewContacts(view) {
   view.replaceChildren(
     h("div", { class: "row between", style: "margin-bottom:.6rem" },
       inHub() ? h("span") : h("h2", { style: "margin:0" }, "Contacts"),
-      h("button", { class: "btn", onclick: () => contactForm(null) }, "+ Nouveau")),
+      h("div", { class: "row" },
+        inHub() && S.hubCat === "Comité" ? h("button", { class: "btn secondary", onclick: () => fonctionsModal() }, "Fonctions") : null,
+        h("button", { class: "btn", onclick: () => contactForm(null) }, "+ Nouveau"))),
     h("div", { class: "row" }, h("div", { class: "grow" }, search), inHub() ? null : h("div", { class: "grow" }, sel)),
     h("div", { style: "margin-top:.7rem" },
       list.length ? list.map(contactCard) : h("p", { class: "empty" }, "Aucun contact.")));
@@ -795,6 +827,7 @@ function contactCard(c) {
   return h("div", { class: "card" },
     h("div", { class: "row between" },
       h("strong", {}, c.nom), c.categorie && !inHub() ? h("span", { class: "chip" }, c.categorie) : null),
+    c.fonction ? h("div", { class: "muted small" }, c.fonction) : null,
     c.equipe && !(inHub() && S.hubCat === "Équipes") ? h("div", { class: "muted small" }, "Équipe : " + c.equipe) : null,
     c.organisation ? h("div", { class: "muted small" }, c.organisation) : null,
     c.telephone ? h("div", {}, "Tél. ", h("a", { href: "tel:" + c.telephone.replace(/[^\d+]/g, "") }, c.telephone)) : null,
@@ -811,7 +844,7 @@ function contactCard(c) {
       } }, "Supprimer") : null));
 }
 
-function contactForm(c, pre) {
+async function contactForm(c, pre) {
   pre = pre || {};
   const f = {
     nom: h("input", { type: "text", value: c ? c.nom : "" }), organisation: h("input", { type: "text", value: c ? c.organisation || "" : "" }),
@@ -821,16 +854,22 @@ function contactForm(c, pre) {
     equipe: h("input", { type: "text", value: c ? c.equipe || "" : pre.equipe || "" }),
     reseaux: h("input", { type: "text", placeholder: "Lien ou nom du compte", value: c ? c.reseaux || "" : "" }), notes: h("textarea", {}, c ? c.notes || "" : "")
   };
+  const fonctions = await loadFonctions();
+  f.fonction = h("select", {}, h("option", { value: "" }, "— aucune —"),
+    (fonctions || []).map((x) => h("option", { value: x.nom }, x.nom)));
+  if (c && c.fonction && !(fonctions || []).some((x) => x.nom === c.fonction)) f.fonction.append(h("option", { value: c.fonction }, c.fonction));
+  f.fonction.value = c ? c.fonction || "" : "";
   const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
     if (!f.nom.value.trim()) { toast("Le nom est requis.", true); return; }
     const row = {};
     for (const [k, el] of Object.entries(f)) {
       const v = el.value.trim() || null;
       // colonnes ajoutées plus tard : on ne les envoie que si elles servent
-      if ((k === "equipe" || k === "reseaux") && !v && !(c && k in c)) continue;
+      if ((k === "equipe" || k === "reseaux" || k === "fonction") && !v && !(c && k in c)) continue;
       row[k] = v;
     }
     if (f.categorie.value !== "Équipes" && "equipe" in row) row.equipe = null;
+    if (f.categorie.value !== "Comité" && "fonction" in row) row.fonction = null;
     row.nom = f.nom.value.trim();
     save.disabled = true;
     const { error } = c ? await run(sb.from("contacts").update(row).eq("id", c.id), "Contact modifié")
@@ -839,10 +878,11 @@ function contactForm(c, pre) {
     if (!error) { close(); refresh(); }
   } }, "Enregistrer");
   const eqBox = h("div", {}, h("label", {}, "Équipe"), f.equipe);
-  const majEq = () => { eqBox.style.display = f.categorie.value === "Équipes" ? "" : "none"; };
+  const foBox = h("div", {}, h("label", {}, "Fonction"), f.fonction);
+  const majEq = () => { eqBox.style.display = f.categorie.value === "Équipes" ? "" : "none"; foBox.style.display = f.categorie.value === "Comité" ? "" : "none"; };
   f.categorie.addEventListener("change", majEq); majEq();
   const close = modal(c ? "Modifier le contact" : "Nouveau contact", h("div", {},
-    h("label", {}, "Nom et prénom"), f.nom, h("label", {}, "Catégorie"), f.categorie, eqBox, h("label", {}, "Organisation"), f.organisation,
+    h("label", {}, "Nom et prénom"), f.nom, h("label", {}, "Catégorie"), f.categorie, eqBox, foBox, h("label", {}, "Organisation"), f.organisation,
     h("label", {}, "Téléphone"), f.telephone, h("label", {}, "E-mail"), f.email,
     h("label", {}, "Facebook / Instagram"), f.reseaux, h("label", {}, "Adresse postale"), f.adresse, h("label", {}, "Notes"), f.notes, save));
 }
