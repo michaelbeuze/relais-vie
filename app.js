@@ -82,7 +82,7 @@ if (typeof supabase === "undefined") {
 const sb = supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_KEY);
 const S = {
   user: null, admin: false, cats: [], membres: new Map(),
-  tab: "accueil", hubCat: "", hubTab: "evenements", year: new Date().getFullYear(), month: null,
+  tuiles: {}, tab: "accueil", hubCat: "", hubTab: "evenements", year: new Date().getFullYear(), month: null,
   evFilter: "avenir", evCat: "", cFilter: "", cSearch: "", fCat: ""
 };
 const app = document.getElementById("app");
@@ -149,6 +149,9 @@ function renderRefuse() {
 async function loadCats() {
   const { data } = await sb.from("categories").select("nom,ordre").order("ordre").order("nom");
   S.cats = (data || []).map((c) => c.nom);
+  // noms et couleurs personnalisés des tuiles (table "tuiles" : voir la mise à jour SQL)
+  const { data: tu, error } = await sb.from("tuiles").select("*");
+  S.tuiles = error ? {} : Object.fromEntries((tu || []).map((r) => [r.cle, r]));
 }
 async function loadMembres() {
   const { data } = await sb.from("membres").select("email,nom,is_admin").order("nom");
@@ -209,7 +212,9 @@ function accountForm() {
 // ------------------------------------------------------------------ accueil
 const inHub = () => S.tab === "categorie";
 const TILE_KEY = "relais_tuiles_v1";
-const EVT_LABEL = "Activités"; // nom affiché pour les événements (tuile, onglets, titres)
+const PALETTE = [["Bleu clair", "#00bfff"], ["Vert", "#6fcf2f"], ["Orange", "#ff8a1a"], ["Rose", "#ff4fa3"], ["Jaune", "#ffd60a"], ["Violet", "#a259ff"], ["Rouge", "#ff4d4d"], ["Blanc", "#ffffff"]];
+const tileName = (key, def) => (S.tuiles[key] && S.tuiles[key].nom) || def;
+const evtLabel = () => tileName("evenements", "Activités"); // nom affiché pour les événements
 
 function openGlobal(tab) { S.evCat = ""; S.cFilter = ""; S.fCat = ""; S.parent = "accueil"; go(tab); }
 function openFromAgenda(tab) {
@@ -224,10 +229,10 @@ function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.equipe = null; S.hub
 
 function tileDefs() {
   const base = [
-    { key: "calendrier", label: "Calendrier", go: () => openGlobal("agenda") },
-    { key: "evenements", label: EVT_LABEL, go: () => openGlobal("evenements") }
+    { key: "calendrier", label: tileName("calendrier", "Calendrier"), go: () => openGlobal("agenda") },
+    { key: "evenements", label: evtLabel(), go: () => openGlobal("evenements") }
   ];
-  const cats = S.cats.filter((c) => c !== "Événements" && c !== EVT_LABEL)
+  const cats = S.cats.filter((c) => c !== "Événements" && c !== "Activités" && c !== evtLabel())
     .map((c) => ({ key: "cat:" + c, label: c, go: () => openCat(c) }));
   return base.concat(cats).map((d, i) => ({ ...d, color: "c" + (i % 3) }));
 }
@@ -240,7 +245,55 @@ function orderedTiles() {
 }
 
 /** Appui long (0,45 s) sur une tuile, puis glisser pour la déplacer. */
-function enableReorder(grid, onSave) {
+/** Menu d'une tuile (administrateur) : renommer, choisir la couleur, supprimer. */
+function tileMenu(key) {
+  const d = tileDefs().find((x) => x.key === key);
+  if (!d) return;
+  const isCat = key.startsWith("cat:"), cur = isCat ? key.slice(4) : d.label;
+  const nom = h("input", { type: "text", value: d.label });
+  let col = (S.tuiles[key] && S.tuiles[key].couleur) || null;
+  const swatches = PALETTE.map(([n, hex]) => {
+    const b = h("button", { type: "button", class: "swatch", title: n, "aria-label": n, style: "background:" + hex });
+    b.onclick = () => { col = hex; swatches.forEach((x) => x.classList.remove("sel")); b.classList.add("sel"); };
+    if (col === hex) b.classList.add("sel");
+    return b;
+  });
+  const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
+    const nouveau = nom.value.trim();
+    if (!nouveau) { toast("Le nom est requis.", true); return; }
+    save.disabled = true;
+    let newKey = key;
+    if (isCat && nouveau !== cur) {
+      if (S.cats.includes(nouveau)) { toast("Ce nom existe déjà.", true); save.disabled = false; return; }
+      const { error } = await run(sb.from("categories").update({ nom: nouveau }).eq("nom", cur));
+      if (error) { save.disabled = false; return; }
+      newKey = "cat:" + nouveau;
+      try { // garde la place de la tuile
+        localStorage.setItem(TILE_KEY, JSON.stringify(JSON.parse(localStorage.getItem(TILE_KEY) || "[]").map((k) => (k === key ? newKey : k))));
+      } catch (e) { /* ignoré */ }
+      if (S.tuiles[key]) await sb.from("tuiles").delete().eq("cle", key);
+    }
+    if (col || !isCat) {
+      const row = { cle: newKey, couleur: col };
+      if (!isCat) row.nom = nouveau;
+      const { error } = await run(sb.from("tuiles").upsert(row));
+      if (error) { save.disabled = false; return; }
+    }
+    toast("Tuile modifiée");
+    close(); await loadCats(); refresh();
+  } }, "Enregistrer");
+  const del = isCat ? h("button", { class: "btn danger", style: "width:100%;margin-top:.6rem", onclick: async () => {
+    if (!confirm(`Supprimer la tuile « ${cur} » ? Les éléments qui l'utilisent n'auront plus de catégorie.`)) return;
+    const { error } = await run(sb.from("categories").delete().eq("nom", cur), "Tuile supprimée");
+    if (error) return;
+    await sb.from("tuiles").delete().eq("cle", key);
+    close(); await loadCats(); refresh();
+  } }, "Supprimer la tuile") : null;
+  const close = modal("Modifier la tuile", h("div", {},
+    h("label", {}, "Nom"), nom, h("label", {}, "Couleur de la ligne"), h("div", { class: "swatches" }, swatches), save, del));
+}
+
+function enableReorder(grid, onSave, onMenu) {
   let timer = null, st = null;
   const tiles = () => [...grid.querySelectorAll(".tile")];
   const place = (e) => {
@@ -254,6 +307,7 @@ function enableReorder(grid, onSave) {
     if (!st) return;
     if (!st.on) { if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 10) end(); return; }
     e.preventDefault();
+    if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 12) st.moved = true;
     const hit = document.elementsFromPoint(e.clientX, e.clientY)
       .find((n) => n.classList && n.classList.contains("tile") && n !== st.el);
     if (hit) {
@@ -273,7 +327,8 @@ function enableReorder(grid, onSave) {
       st.el.classList.remove("dragging");
       st.el.style.transform = "";
       grid.dataset.block = String(Date.now() + 400);   // évite d'ouvrir la tuile au relâchement
-      onSave(tiles().map((t) => t.dataset.key));
+      if (st.moved || !onMenu) onSave(tiles().map((t) => t.dataset.key));
+      else onMenu(st.el.dataset.key);   // relâché sans bouger : menu de la tuile
     }
     st = null;
   }
@@ -300,14 +355,15 @@ async function viewAccueil(view) {
     orderedTiles().map((t) => h("button", { class: "tile " + t.color, "data-key": t.key, onclick: () => {
       if (Date.now() < Number(grid.dataset.block || 0)) return;
       t.go();
-    } }, h("span", { class: "bar" }), h("span", { class: "lbl" }, t.label))));
-  enableReorder(grid, (keys) => { try { localStorage.setItem(TILE_KEY, JSON.stringify(keys)); } catch (e) { /* ignoré */ } });
+    } }, h("span", { class: "bar", style: S.tuiles[t.key] && S.tuiles[t.key].couleur ? "background:" + S.tuiles[t.key].couleur : "" }), h("span", { class: "lbl" }, t.label))));
+  enableReorder(grid, (keys) => { try { localStorage.setItem(TILE_KEY, JSON.stringify(keys)); } catch (e) { /* ignoré */ } },
+    S.admin ? tileMenu : null);
   const link = (label, tab) => h("button", { onclick: () => openGlobal(tab) }, label);
   view.replaceChildren(h("div", { class: "home" },
     h("img", { class: "logo-top", src: "logo-relais.png", alt: "", onerror: (e) => e.target.remove() }),
     h("h1", {}, (window.CONFIG && CONFIG.TITRE) || "Relais pour la Vie"),
     grid,
-    h("p", { class: "muted small center", style: "margin:.8rem 0 .4rem" }, "Appui long sur une tuile pour la déplacer."),
+    h("p", { class: "muted small center", style: "margin:.8rem 0 .4rem" }, S.admin ? "Appui long sur une tuile : on la déplace en glissant, ou on la relâche sans bouger pour la modifier." : "Appui long sur une tuile pour la déplacer."),
     h("div", { class: "chips", style: "justify-content:center" },
       link("Sondages", "sondages"), link("Tous les contacts", "contacts"), link("Tous les fichiers", "fichiers"),
       h("button", { onclick: accountForm }, "Mon compte"),
@@ -320,7 +376,7 @@ async function viewAgenda(view) {
   const choice = (label, sub, color, fn) => h("button", { class: "tile " + color, onclick: fn },
     h("span", { class: "bar" }), h("span", { class: "lbl" }, label), h("span", { class: "sub" }, sub));
   view.replaceChildren(h("div", { class: "home" },
-    h("h1", {}, "Calendrier"),
+    h("h1", {}, tileName("calendrier", "Calendrier")),
     h("div", { class: "tiles one" },
       choice("Liste des événements à venir", "Les prochains rendez-vous, du plus proche au plus lointain", "c0", () => openFromAgenda("evenements")),
       choice("Calendrier", "Vue de l'année et vue du mois", "c1", () => openFromAgenda("calendrier")))));
@@ -332,7 +388,7 @@ async function viewCategorie(view) {
   const box = h("div", {});
   view.replaceChildren(
     h("h2", {}, S.hubCat),
-    h("div", { class: "chips" }, seg("evenements", EVT_LABEL), seg("contacts", "Contacts"), seg("fichiers", "Fichiers")),
+    h("div", { class: "chips" }, seg("evenements", evtLabel()), seg("contacts", "Contacts"), seg("fichiers", "Fichiers")),
     box);
   const sub = { evenements: viewEvenements, contacts: viewContacts, fichiers: viewFichiers }[S.hubTab];
   await sub(box);
@@ -506,7 +562,7 @@ async function viewEvenements(view) {
   const sel = catSelect(S.evCat, true); sel.onchange = () => { S.evCat = sel.value; refresh(); };
   view.replaceChildren(
     h("div", { class: "row between", style: "margin-bottom:.6rem" },
-      inHub() ? h("span") : h("h2", { style: "margin:0" }, EVT_LABEL),
+      inHub() ? h("span") : h("h2", { style: "margin:0" }, evtLabel()),
       h("button", { class: "btn", onclick: () => eventForm(null) }, "+ Nouveau")),
     h("div", { class: "chips" }, filt("avenir", "À venir"), filt("passes", "Passés"), filt("tous", "Tous")),
     inHub() ? null : sel,
