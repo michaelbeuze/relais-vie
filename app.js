@@ -193,7 +193,7 @@ function tileDefs() {
   ];
   const cats = S.cats.filter((c) => c !== "Événements")
     .map((c) => ({ key: "cat:" + c, label: c, icon: ICONES[c] || "📁", go: () => openCat(c) }));
-  return base.concat(cats);
+  return base.concat(cats).map((d, i) => ({ ...d, color: "c" + (i % 5) }));
 }
 function orderedTiles() {
   let saved = [];
@@ -261,7 +261,7 @@ function enableReorder(grid, onSave) {
 
 async function viewAccueil(view) {
   const grid = h("div", { class: "tiles" },
-    orderedTiles().map((t) => h("button", { class: "tile", "data-key": t.key, onclick: () => {
+    orderedTiles().map((t) => h("button", { class: "tile " + t.color, "data-key": t.key, onclick: () => {
       if (Date.now() < Number(grid.dataset.block || 0)) return;
       t.go();
     } }, h("span", { class: "ico" }, t.icon), h("span", { class: "lbl" }, t.label))));
