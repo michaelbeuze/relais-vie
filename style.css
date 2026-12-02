@@ -249,3 +249,10 @@ main .opt .bar { background: var(--accent-soft); }
 .swatches { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .4rem; }
 .swatch { width: 2.4rem; height: 2.4rem; border-radius: 50%; border: 2px solid #c8d4e3; cursor: pointer; padding: 0; }
 .swatch.sel { border: 3px solid #0b2a5b; box-shadow: 0 0 0 2px #fff inset; }
+
+/* Statuts des pistes de sponsoring */
+.pill { padding: .15rem .65rem; border-radius: 999px; font-size: .8rem; font-weight: 600; color: #fff; white-space: nowrap; }
+.pill.st-a_contacter { background: #ff8a1a; }
+.pill.st-accepte { background: #2e9e3e; }
+.pill.st-refuse { background: #e0453a; }
+main .btn.secondary.sel { outline: 2px solid #fff; }
