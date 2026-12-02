@@ -209,6 +209,7 @@ function accountForm() {
 // ------------------------------------------------------------------ accueil
 const inHub = () => S.tab === "categorie";
 const TILE_KEY = "relais_tuiles_v1";
+const EVT_LABEL = "Activités"; // nom affiché pour les événements (tuile, onglets, titres)
 
 function openGlobal(tab) { S.evCat = ""; S.cFilter = ""; S.fCat = ""; S.parent = "accueil"; go(tab); }
 function openFromAgenda(tab) {
@@ -224,9 +225,9 @@ function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.equipe = null; S.hub
 function tileDefs() {
   const base = [
     { key: "calendrier", label: "Calendrier", go: () => openGlobal("agenda") },
-    { key: "evenements", label: "Événements", go: () => openGlobal("evenements") }
+    { key: "evenements", label: EVT_LABEL, go: () => openGlobal("evenements") }
   ];
-  const cats = S.cats.filter((c) => c !== "Événements")
+  const cats = S.cats.filter((c) => c !== "Événements" && c !== EVT_LABEL)
     .map((c) => ({ key: "cat:" + c, label: c, go: () => openCat(c) }));
   return base.concat(cats).map((d, i) => ({ ...d, color: "c" + (i % 3) }));
 }
@@ -331,7 +332,7 @@ async function viewCategorie(view) {
   const box = h("div", {});
   view.replaceChildren(
     h("h2", {}, S.hubCat),
-    h("div", { class: "chips" }, seg("evenements", "Événements"), seg("contacts", "Contacts"), seg("fichiers", "Fichiers")),
+    h("div", { class: "chips" }, seg("evenements", EVT_LABEL), seg("contacts", "Contacts"), seg("fichiers", "Fichiers")),
     box);
   const sub = { evenements: viewEvenements, contacts: viewContacts, fichiers: viewFichiers }[S.hubTab];
   await sub(box);
@@ -505,7 +506,7 @@ async function viewEvenements(view) {
   const sel = catSelect(S.evCat, true); sel.onchange = () => { S.evCat = sel.value; refresh(); };
   view.replaceChildren(
     h("div", { class: "row between", style: "margin-bottom:.6rem" },
-      inHub() ? h("span") : h("h2", { style: "margin:0" }, "Événements"),
+      inHub() ? h("span") : h("h2", { style: "margin:0" }, EVT_LABEL),
       h("button", { class: "btn", onclick: () => eventForm(null) }, "+ Nouveau")),
     h("div", { class: "chips" }, filt("avenir", "À venir"), filt("passes", "Passés"), filt("tous", "Tous")),
     inHub() ? null : sel,
