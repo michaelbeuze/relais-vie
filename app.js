@@ -1026,7 +1026,7 @@ async function viewAdmin(view) {
       } }, "Retirer")))));
 
   // catégories
-  const newCat = h("input", { type: "text", placeholder: "Nouvelle catégorie" });
+  const newCat = h("input", { type: "text", placeholder: "Nom de la nouvelle tuile" });
 
   view.replaceChildren(
     h("h2", {}, "Administration"),
@@ -1038,8 +1038,22 @@ async function viewAdmin(view) {
         const { error } = await run(sb.from("membres").upsert({ email: email.value.trim().toLowerCase(), nom: nom.value.trim() || null, is_admin: adm.checked }), "Membre enregistré");
         if (!error) refresh();
       } }, "Ajouter / mettre à jour")),
-    h("div", { class: "card" }, h("h3", {}, "Catégories"),
-      h("div", { class: "chips" }, S.cats.map((c) => h("span", { class: "chip" }, c,
+    h("div", { class: "card" }, h("h3", {}, "Tuiles de l'accueil (catégories)"),
+      h("p", { class: "muted small" }, "Chaque catégorie est une tuile de l'accueil. Crée une nouvelle tuile ci-dessous, ou clique sur un nom pour le renommer."),
+      h("div", { class: "chips" }, S.cats.map((c) => h("span", { class: "chip" },
+        h("button", { style: "border:0;background:none;cursor:pointer;font:inherit;color:inherit;padding:0", "aria-label": "Renommer " + c, onclick: async () => {
+          const nv = prompt("Nouveau nom de la tuile :", c);
+          if (nv === null || !nv.trim() || nv.trim() === c) return;
+          const nom = nv.trim();
+          if (S.cats.includes(nom)) { toast("Ce nom existe déjà.", true); return; }
+          const { error } = await run(sb.from("categories").update({ nom }).eq("nom", c), "Tuile renommée");
+          if (error) return;
+          try { // garde la place de la tuile sur l'accueil
+            const saved = JSON.parse(localStorage.getItem(TILE_KEY) || "[]").map((k) => (k === "cat:" + c ? "cat:" + nom : k));
+            localStorage.setItem(TILE_KEY, JSON.stringify(saved));
+          } catch (e) { /* ignoré */ }
+          await loadCats(); refresh();
+        } }, c),
         h("button", { style: "border:0;background:none;margin-left:.3rem;cursor:pointer", "aria-label": "Supprimer " + c, onclick: async () => {
           if (!confirm(`Supprimer la catégorie « ${c} » ? Les éléments qui l'utilisent n'auront plus de catégorie.`)) return;
           const { error } = await run(sb.from("categories").delete().eq("nom", c), "Catégorie supprimée");
@@ -1048,9 +1062,9 @@ async function viewAdmin(view) {
       newCat,
       h("button", { class: "btn", style: "width:100%;margin-top:.5rem", onclick: async () => {
         if (!newCat.value.trim()) return;
-        const { error } = await run(sb.from("categories").insert({ nom: newCat.value.trim(), ordre: S.cats.length }), "Catégorie ajoutée");
+        const { error } = await run(sb.from("categories").insert({ nom: newCat.value.trim(), ordre: S.cats.length }), "Tuile ajoutée");
         if (!error) { await loadCats(); refresh(); }
-      } }, "Ajouter")),
+      } }, "Créer la tuile")),
     h("div", { class: "card" }, h("h3", {}, "Historique (60 dernières actions)"),
       (hist || []).length ? (hist || []).map((x) => {
         const canRestore = x.action === "DELETE" && ["evenements", "contacts", "sondages"].includes(x.table_nom);
