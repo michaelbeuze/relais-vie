@@ -265,6 +265,64 @@ async function viewCalendrier(view) {
 }
 
 // ------------------------------------------------------------------ événements
+// ------------------------------------------------------------------ export vers les agendas
+const utcStamp = (d) => d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + "T" +
+  pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + pad(d.getUTCSeconds()) + "Z";
+const dayStamp = (d) => d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate());
+
+/** Début et fin au format attendu par les agendas (heure UTC, ou date seule pour une journée entière). */
+function calRange(ev) {
+  const start = new Date(ev.debut);
+  if (ev.journee) {
+    const last = ev.fin ? new Date(ev.fin) : start;
+    const end = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1); // fin exclusive
+    return { allDay: true, a: dayStamp(start), b: dayStamp(end) };
+  }
+  const end = ev.fin ? new Date(ev.fin) : new Date(start.getTime() + 3600000);
+  return { allDay: false, a: utcStamp(start), b: utcStamp(end) };
+}
+
+function googleCalUrl(ev) {
+  const r = calRange(ev);
+  const p = new URLSearchParams({ action: "TEMPLATE", text: ev.titre, dates: r.a + "/" + r.b });
+  if (ev.lieu) p.set("location", ev.lieu);
+  if (ev.description) p.set("details", ev.description);
+  return "https://calendar.google.com/calendar/render?" + p.toString();
+}
+
+const icsEsc = (s) => String(s || "").replace(/\\/g, "\\\\").replace(/\r?\n/g, "\\n").replace(/;/g, "\\;").replace(/,/g, "\\,");
+function icsFold(line) {
+  const out = [];
+  while (line.length > 60) { out.push(line.slice(0, 60)); line = " " + line.slice(60); }
+  out.push(line);
+  return out.join("\r\n");
+}
+function buildIcs(events) {
+  const L = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Relais pour la Vie//FR", "CALSCALE:GREGORIAN",
+             "METHOD:PUBLISH", "X-WR-CALNAME:Relais pour la Vie"];
+  const stamp = utcStamp(new Date());
+  for (const ev of events) {
+    const r = calRange(ev);
+    L.push("BEGIN:VEVENT", `UID:${ev.id}@relais-vie`, `DTSTAMP:${stamp}`,
+      r.allDay ? `DTSTART;VALUE=DATE:${r.a}` : `DTSTART:${r.a}`,
+      r.allDay ? `DTEND;VALUE=DATE:${r.b}` : `DTEND:${r.b}`,
+      `SUMMARY:${icsEsc(ev.titre)}`);
+    if (ev.lieu) L.push(`LOCATION:${icsEsc(ev.lieu)}`);
+    if (ev.description) L.push(`DESCRIPTION:${icsEsc(ev.description)}`);
+    L.push("END:VEVENT");
+  }
+  L.push("END:VCALENDAR");
+  return L.map(icsFold).join("\r\n") + "\r\n";
+}
+function downloadIcs(events, filename) {
+  if (!events.length) { toast("Aucun événement à exporter.", true); return; }
+  const blob = new Blob([buildIcs(events)], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = h("a", { href: url, download: filename });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 function eventCard(ev, beforeOpen) {
   const d = new Date(ev.debut);
   return h("div", { class: "card click row", onclick: () => { if (beforeOpen) beforeOpen(); eventDetail(ev.id); } },
@@ -293,6 +351,8 @@ async function viewEvenements(view) {
       h("button", { class: "btn", onclick: () => eventForm(null) }, "+ Nouveau")),
     h("div", { class: "chips" }, filt("avenir", "À venir"), filt("passes", "Passés"), filt("tous", "Tous")),
     sel,
+    list.length ? h("button", { class: "btn secondary small", style: "margin-top:.6rem", onclick: () => downloadIcs(list, "evenements-relais.ics") },
+      "Exporter cette liste vers mon agenda (.ics)") : null,
     h("div", { style: "margin-top:.7rem" },
       list.length ? list.map((e) => eventCard(e)) : h("p", { class: "empty" }, "Aucun événement.")));
 }
@@ -372,6 +432,10 @@ async function eventDetail(id) {
     ev.description ? h("p", { style: "white-space:pre-wrap" }, ev.description) : null,
     box,
     (polls || []).length ? h("div", {}, h("h3", {}, "Sondages liés"), polls.map((p) => h("p", {}, "• " + p.question))) : null,
+    h("h3", { style: "margin-top:1rem" }, "Ajouter à mon agenda"),
+    h("div", { class: "row" },
+      h("a", { class: "btn secondary", href: googleCalUrl(ev), target: "_blank", rel: "noopener", style: "text-decoration:none" }, "Google Agenda"),
+      h("button", { class: "btn secondary", onclick: () => downloadIcs([ev], slug(ev.titre) + ".ics") }, "iPhone / Outlook (.ics)")),
     h("div", { class: "row", style: "margin-top:1rem" },
       h("button", { class: "btn secondary", onclick: () => { close(); eventForm(ev); } }, "Modifier"),
       h("button", { class: "btn secondary", onclick: () => { close(); pollForm(ev.id); } }, "+ Sondage"),
