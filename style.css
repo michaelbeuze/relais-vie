@@ -228,3 +228,9 @@ main .opt, main .mini, main .month-grid .day { color: var(--text); }
 main .opt .muted { color: var(--muted); }
 main .bar { background: #ffffff33; }
 main .opt .bar { background: var(--accent-soft); }
+
+/* Fichiers et photos */
+.thumb { width: 56px; height: 56px; flex: 0 0 auto; border-radius: 10px; object-fit: cover; cursor: pointer; background: #ffffff26; }
+.thumb.doc { display: flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent-dark);
+  font-size: .72rem; font-weight: 700; text-transform: uppercase; cursor: default; }
+.filerow { flex-wrap: nowrap; align-items: center; }

@@ -582,6 +582,17 @@ async function eventDetail(id) {
       }));
   };
   draw(pres || []);
+  // Documents et photos de l'événement (nécessite la colonne evenement_id : voir la mise à jour SQL)
+  const filesBox = h("div", {});
+  const filesSection = h("div", {},
+    h("h3", { style: "margin-top:1rem" }, "Documents et photos"), filesBox,
+    uploadButtons({ categorie: ev.categorie, evenement_id: id }, () => loadEventFiles()));
+  async function loadEventFiles() {
+    const { data, error } = await sb.from("fichiers").select("*").eq("evenement_id", id).order("created_at");
+    if (error) { filesSection.classList.add("hidden"); return; }
+    await renderFiles(filesBox, data || [], loadEventFiles, true);
+  }
+  loadEventFiles();
   const body = h("div", {},
     ev.categorie ? h("span", { class: "chip" }, ev.categorie) : null,
     h("p", {}, h("strong", {}, fmtDate(ev.debut)), ev.journee ? " · journée entière" : " · " + fmtTime(ev.debut) + (ev.fin ? " – " + fmtTime(ev.fin) : "")),
@@ -589,6 +600,7 @@ async function eventDetail(id) {
     ev.description ? h("p", { style: "white-space:pre-wrap" }, ev.description) : null,
     box,
     (polls || []).length ? h("div", {}, h("h3", {}, "Sondages liés"), polls.map((p) => h("p", {}, "• " + p.question))) : null,
+    filesSection,
     h("h3", { style: "margin-top:1rem" }, "Ajouter à mon agenda"),
     h("div", { class: "row" },
       h("a", { class: "btn secondary", href: googleCalUrl(ev), target: "_blank", rel: "noopener", style: "text-decoration:none" }, "Google Agenda"),
@@ -739,56 +751,122 @@ function contactForm(c) {
     h("label", {}, "Adresse postale"), f.adresse, h("label", {}, "Notes"), f.notes, save));
 }
 
-// ------------------------------------------------------------------ fichiers
-async function viewFichiers(view) {
-  let q = sb.from("fichiers").select("*").order("created_at", { ascending: false });
-  if (S.fCat) q = q.eq("categorie", S.fCat);
-  const { data } = await q;
-  const list = data || [];
-  const chip = (id, label) => h("button", { class: S.fCat === id ? "active" : "", onclick: () => { S.fCat = id; refresh(); } }, label);
+// ------------------------------------------------------------------ fichiers et photos
+/** Réduit les grosses photos (1920 px, JPEG) avant l'envoi pour économiser l'espace. */
+async function prepareFile(file) {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type) || file.size < 400 * 1024) return file;
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+    if (scale === 1 && file.size < 2 * 1024 * 1024) return file;
+    const c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.85));
+    if (!blob || blob.size >= file.size) return file;
+    return new File([blob], file.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+  } catch (e) { return file; }
+}
 
-  const cat = catSelect(S.fCat, false);
-  const input = h("input", { type: "file", multiple: true });
-  const up = h("button", { class: "btn", style: "width:100%;margin-top:.6rem", onclick: async () => {
-    if (!input.files.length) { toast("Choisis un fichier.", true); return; }
-    if (!cat.value) { toast("Choisis une catégorie.", true); return; }
-    up.disabled = true; up.textContent = "Envoi…";
-    let ok = 0;
-    for (const file of input.files) {
-      if (file.size > 50 * 1024 * 1024) { toast(`${file.name} dépasse 50 Mo.`, true); continue; }
-      const path = `${slug(cat.value)}/${Date.now()}-${slug(file.name)}`;
-      const r1 = await sb.storage.from("fichiers").upload(path, file, { upsert: false, contentType: file.type || undefined });
-      if (r1.error) { toast("Envoi impossible : " + r1.error.message, true); continue; }
-      const r2 = await run(sb.from("fichiers").insert({ categorie: cat.value, nom: file.name, chemin: path, taille: file.size, type_mime: file.type || null }));
-      if (!r2.error) ok++;
-    }
-    up.disabled = false; up.textContent = "Déposer";
-    if (ok) { toast(`${ok} fichier(s) ajouté(s)`); refresh(); }
-  } }, "Déposer");
+/** Envoie des fichiers vers le stockage et les enregistre. target = { categorie, evenement_id? } */
+async function uploadFiles(files, target) {
+  let ok = 0;
+  for (const original of files) {
+    if (original.size > 50 * 1024 * 1024) { toast(`${original.name} dépasse 50 Mo.`, true); continue; }
+    const file = await prepareFile(original);
+    const folder = target.evenement_id ? "evenements/" + target.evenement_id : slug(target.categorie || "divers");
+    const path = `${folder}/${Date.now()}-${slug(file.name)}`;
+    const r1 = await sb.storage.from("fichiers").upload(path, file, { upsert: false, contentType: file.type || undefined });
+    if (r1.error) { toast("Envoi impossible : " + r1.error.message, true); continue; }
+    const row = { categorie: target.categorie || null, nom: file.name, chemin: path, taille: file.size, type_mime: file.type || null };
+    if (target.evenement_id) row.evenement_id = target.evenement_id;
+    const r2 = await run(sb.from("fichiers").insert(row));
+    if (!r2.error) ok++;
+  }
+  return ok;
+}
 
-  view.replaceChildren(
-    inHub() ? null : h("h2", {}, "Fichiers partagés"),
-    inHub() ? null : h("div", { class: "chips" }, chip("", "Tous"), S.cats.map((c) => chip(c, c))),
-    h("div", { class: "card" }, h("strong", {}, "Ajouter des fichiers"),
-      h("label", {}, "Catégorie"), cat, h("label", {}, "Fichier(s)"), input, up,
-      h("p", { class: "muted small" }, "Un fichier déposé ne peut pas être écrasé. Seul l'administrateur peut supprimer.")),
-    list.length ? list.map((f) => h("div", { class: "card row between" },
-      h("div", { class: "grow" },
-        h("strong", {}, f.nom),
-        h("div", { class: "muted small" }, [f.categorie, fmtSize(f.taille), nomDe(f.depose_par), new Date(f.created_at).toLocaleDateString("fr-FR")].filter(Boolean).join(" · "))),
+/** Boutons « Ajouter des fichiers » et « Prendre une photo ». target peut être une fonction (renvoie null pour annuler). */
+function uploadButtons(target, onDone) {
+  const pick = h("input", { type: "file", multiple: true, class: "hidden" });
+  const cam = h("input", { type: "file", accept: "image/*", capture: "environment", class: "hidden" });
+  const status = h("span", { class: "muted small" });
+  const b1 = h("button", { class: "btn secondary", onclick: () => pick.click() }, "Ajouter des fichiers");
+  const b2 = h("button", { class: "btn secondary", onclick: () => cam.click() }, "Prendre une photo");
+  const send = async (input) => {
+    const picked = [...input.files];
+    input.value = "";
+    if (!picked.length) return;
+    const t = typeof target === "function" ? target() : target;
+    if (!t) return;
+    b1.disabled = b2.disabled = true; status.textContent = "Envoi en cours…";
+    const n = await uploadFiles(picked, t);
+    b1.disabled = b2.disabled = false; status.textContent = "";
+    if (n) { toast(`${n} fichier(s) ajouté(s)`); onDone(); }
+  };
+  pick.addEventListener("change", () => send(pick));
+  cam.addEventListener("change", () => send(cam));
+  return h("div", { class: "row", style: "margin-top:.6rem" }, b1, b2, status, pick, cam);
+}
+
+/** Ouvre ou télécharge un fichier (lien signé valable 2 minutes). */
+async function openFile(f) {
+  const win = window.open("", "_blank");
+  const { data, error } = await sb.storage.from("fichiers").createSignedUrl(f.chemin, 120, { download: f.nom });
+  if (error || !data) { if (win) win.close(); toast("Ouverture impossible.", true); return; }
+  if (win) { win.opener = null; win.location.href = data.signedUrl; } else location.href = data.signedUrl;
+}
+function openImage(f, url) {
+  modal(f.nom, h("div", {},
+    h("img", { src: url, alt: f.nom, style: "width:100%;border-radius:12px" }),
+    h("div", { class: "row", style: "margin-top:.6rem" }, h("button", { class: "btn secondary", onclick: () => openFile(f) }, "Télécharger"))));
+}
+
+/** Affiche une liste de fichiers, avec vignettes pour les photos. */
+async function renderFiles(container, files, afterChange, compact) {
+  const urls = {};
+  const imgs = files.filter((f) => (f.type_mime || "").startsWith("image/"));
+  if (imgs.length) {
+    const { data } = await sb.storage.from("fichiers").createSignedUrls(imgs.map((f) => f.chemin), 3600);
+    (data || []).forEach((d) => { if (d.signedUrl) urls[d.path] = d.signedUrl; });
+  }
+  const ext = (n) => (String(n).split(".").pop() || "").slice(0, 4);
+  container.replaceChildren(files.length ? files.map((f) => {
+    const thumb = urls[f.chemin];
+    const meta = [compact ? null : f.categorie, fmtSize(f.taille), nomDe(f.depose_par), new Date(f.created_at).toLocaleDateString("fr-FR")].filter(Boolean).join(" · ");
+    return h("div", { class: "card row filerow" },
+      thumb ? h("img", { class: "thumb", src: thumb, alt: "", loading: "lazy", onclick: () => openImage(f, thumb) })
+            : h("div", { class: "thumb doc" }, ext(f.nom)),
+      h("div", { class: "grow", style: "min-width:0" },
+        h("strong", { style: "overflow-wrap:anywhere" }, f.nom), h("div", { class: "muted small" }, meta)),
       h("div", { class: "row" },
-        h("button", { class: "btn secondary small", onclick: async () => {
-          const { data: s, error } = await sb.storage.from("fichiers").createSignedUrl(f.chemin, 120, { download: f.nom });
-          if (error) { toast("Téléchargement impossible.", true); return; }
-          window.open(s.signedUrl, "_blank", "noopener");
-        } }, "Ouvrir"),
+        h("button", { class: "btn secondary small", onclick: () => (thumb ? openImage(f, thumb) : openFile(f)) }, thumb ? "Voir" : "Ouvrir"),
         S.admin ? h("button", { class: "btn danger small", onclick: async () => {
           if (!confirm(`Supprimer « ${f.nom} » ?`)) return;
           const r1 = await sb.storage.from("fichiers").remove([f.chemin]);
           if (r1.error) { toast("Suppression impossible.", true); return; }
           const { error } = await run(sb.from("fichiers").delete().eq("id", f.id), "Fichier supprimé");
-          if (!error) refresh();
-        } }, "Supprimer") : null))) : h("p", { class: "empty" }, "Aucun fichier."));
+          if (!error) afterChange();
+        } }, "Supprimer") : null));
+  }) : h("p", { class: "empty" }, "Aucun document pour l'instant."));
+}
+
+async function viewFichiers(view) {
+  let q = sb.from("fichiers").select("*").order("created_at", { ascending: false });
+  if (S.fCat) q = q.eq("categorie", S.fCat);
+  const { data } = await q;
+  const chip = (id, label) => h("button", { class: S.fCat === id ? "active" : "", onclick: () => { S.fCat = id; refresh(); } }, label);
+  const cat = catSelect(S.fCat, false);
+  const listBox = h("div", {});
+  view.replaceChildren(
+    inHub() ? null : h("h2", {}, "Fichiers et photos"),
+    inHub() ? null : h("div", { class: "chips" }, chip("", "Tous"), S.cats.map((c) => chip(c, c))),
+    h("div", { class: "card" }, h("strong", {}, "Ajouter des documents ou des photos"),
+      h("label", {}, "Catégorie"), cat,
+      uploadButtons(() => { if (!cat.value) { toast("Choisis d'abord une catégorie.", true); return null; } return { categorie: cat.value }; }, refresh),
+      h("p", { class: "muted small" }, "Un fichier déposé ne peut pas être écrasé. Seul l'administrateur peut supprimer.")),
+    listBox);
+  await renderFiles(listBox, data || [], refresh, false);
 }
 
 // ------------------------------------------------------------------ admin
