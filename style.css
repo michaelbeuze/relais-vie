@@ -256,3 +256,11 @@ main .opt .bar { background: var(--accent-soft); }
 .pill.st-accepte { background: #2e9e3e; }
 .pill.st-refuse { background: #e0453a; }
 main .btn.secondary.sel { outline: 2px solid #fff; }
+
+/* Déroulés : horaires et résumé chronologique */
+.heure { font-size: 1.35rem; font-weight: 700; min-width: 3.6rem; }
+.tl { position: relative; margin: .8rem 0 0 .2rem; padding-left: 1.1rem; border-left: 3px solid #0072c6; }
+.tl-item { position: relative; display: flex; gap: .8rem; padding: .35rem 0 .7rem; }
+.tl-item::before { content: ""; position: absolute; left: -1.5rem; top: .6rem; width: .75rem; height: .75rem; border-radius: 50%; background: #0072c6; border: 2px solid #fff; }
+.tl-h { font-weight: 700; min-width: 3.2rem; color: #0072c6; }
+.tl-b { flex: 1; }

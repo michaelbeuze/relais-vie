@@ -225,7 +225,7 @@ function openFromAgenda(tab) {
   go(tab);
 }
 const CATS_CONTACTS = ["Comité", "Battants", "Équipes", "Sponsors", "Bénévoles"];
-function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.equipe = null; S.hubTab = c === "Sponsors" ? "pistes" : CATS_CONTACTS.includes(c) ? "contacts" : "evenements"; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
+function openCat(c) { S.parent = "accueil"; S.hubCat = c; S.equipe = null; S.groupe = null; S.hubTab = c === "Sponsors" ? "pistes" : CATS_CONTACTS.includes(c) ? "contacts" : "evenements"; S.evCat = c; S.cFilter = c; S.fCat = c; go("categorie"); }
 
 function tileDefs() {
   const base = [
@@ -389,6 +389,7 @@ const VUE_TUILE = { "Comité": "contacts", "Battants": "contacts", "Équipes": "
 async function viewCategorie(view) {
   const box = h("div", {});
   view.replaceChildren(h("h2", {}, S.hubCat), box);
+  if (DEROULES[S.hubCat]) return viewDeroules(box);
   const sub = { evenements: viewEvenements, contacts: viewContacts, pistes: viewPistes, fichiers: viewFichiers }[VUE_TUILE[S.hubCat] || "fichiers"];
   await sub(box);
 }
@@ -797,6 +798,105 @@ async function pollForm(eventId) {
   } }, "Créer le sondage");
   const close = modal("Nouveau sondage", h("div", {}, h("label", {}, "Question"), q, h("label", {}, "Options"), opts,
     h("label", {}, "Lié à un événement (optionnel)"), evSel, save));
+}
+
+// ------------------------------------------------------------------ déroulés (cérémonies, organisation)
+/** Tuiles organisées en déroulés : chaque choix a une date, un lieu et des lignes horaires (qui fait quoi). */
+const DEROULES = { "Cérémonies": ["Cérémonie d'ouverture", "Cérémonie des bougies", "Cérémonie de fermeture"] };
+const hhmm = (t) => String(t || "").slice(0, 5);
+const dateLongue = (d) => new Date(d + "T12:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+
+async function viewDeroules(view) {
+  const groupes = DEROULES[S.hubCat];
+  if (!S.groupe) {
+    const choix = (g, i) => h("button", { class: "tile c" + (i % 3), onclick: () => { S.groupe = g; refresh(); } },
+      h("span", { class: "bar" }), h("span", { class: "lbl" }, g), h("span", { class: "sub" }, "Horaires et responsables"));
+    view.replaceChildren(h("div", { class: "tiles one" }, groupes.map(choix)));
+    return;
+  }
+  const g = S.groupe;
+  const [{ data: lignes, error }, { data: info }] = await Promise.all([
+    sb.from("deroule_lignes").select("*").eq("groupe", g),
+    sb.from("deroule_groupes").select("*").eq("groupe", g)]);
+  if (error) { view.replaceChildren(h("p", { class: "empty" }, "Cette rubrique n'est pas encore activée (mise à jour SQL à faire).")); return; }
+  const meta = (info && info[0]) || { groupe: g };
+  const list = (lignes || []).slice().sort((a, b) => hhmm(a.heure).localeCompare(hhmm(b.heure)));
+  const jour = h("input", { type: "date", value: meta.jour || "" });
+  const lieu = h("input", { type: "text", placeholder: "Lieu", value: meta.lieu || "" });
+  const saveMeta = async () => {
+    const { error: e } = await run(sb.from("deroule_groupes").upsert({ groupe: g, jour: jour.value || null, lieu: lieu.value.trim() || null }), "Enregistré");
+    if (!e) { meta.jour = jour.value || null; meta.lieu = lieu.value.trim() || null; }
+  };
+  jour.addEventListener("change", saveMeta); lieu.addEventListener("change", saveMeta);
+  view.replaceChildren(
+    h("div", { class: "row between", style: "margin-bottom:.6rem" },
+      h("button", { class: "btn secondary small", onclick: () => { S.groupe = null; refresh(); } }, "‹ " + S.hubCat),
+      h("button", { class: "btn", onclick: () => ligneForm(g) }, "+ Ajouter")),
+    h("h3", { style: "margin:.2rem 0 .6rem" }, g),
+    h("div", { class: "row" }, h("div", { class: "grow" }, h("label", {}, "Date"), jour), h("div", { class: "grow" }, h("label", {}, "Lieu"), lieu)),
+    h("div", { style: "margin-top:.8rem" },
+      list.length ? list.map((l) => h("div", { class: "card" },
+        h("div", { class: "row", style: "gap:.8rem;align-items:flex-start" },
+          h("div", { class: "heure" }, hhmm(l.heure)),
+          h("div", { class: "grow" },
+            h("strong", {}, l.description),
+            l.responsable ? h("div", {}, "Responsable : " + l.responsable) : null,
+            l.telephone ? h("div", {}, "Tél. ", h("a", { href: "tel:" + l.telephone.replace(/[^\d+]/g, "") }, l.telephone)) : null,
+            l.email ? h("div", {}, "E-mail ", h("a", { href: "mailto:" + l.email }, l.email)) : null)),
+        h("div", { class: "row", style: "margin-top:.5rem" },
+          h("button", { class: "btn secondary small", onclick: () => ligneForm(g, l) }, "Modifier"),
+          S.admin ? h("button", { class: "btn danger small", onclick: async () => {
+            if (!confirm("Supprimer cette ligne ?")) return;
+            const { error: e } = await run(sb.from("deroule_lignes").delete().eq("id", l.id), "Ligne supprimée");
+            if (!e) refresh();
+          } }, "Supprimer") : null))) : h("p", { class: "empty" }, "Aucune ligne. Ajoute la première avec « + Ajouter ».")),
+    list.length ? h("button", { class: "btn", style: "width:100%;margin-top:.6rem", onclick: () => resumeDeroule(g, meta, list) }, "Ajouter au calendrier") : null);
+}
+
+function ligneForm(groupe, l) {
+  const f = { heure: h("input", { type: "time", step: "300", value: l ? hhmm(l.heure) : "" }),
+    description: h("input", { type: "text", placeholder: "Ex. Accueil des participants", value: l ? l.description : "" }),
+    responsable: h("input", { type: "text", placeholder: "Prénom Nom", value: l ? l.responsable || "" : "" }),
+    telephone: h("input", { type: "tel", value: l ? l.telephone || "" : "" }), email: h("input", { type: "email", value: l ? l.email || "" : "" }) };
+  const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
+    if (!f.heure.value) { toast("L'heure est requise.", true); return; }
+    if (!f.description.value.trim()) { toast("La description est requise.", true); return; }
+    const row = { groupe, heure: f.heure.value };
+    for (const k of ["description", "responsable", "telephone", "email"]) row[k] = f[k].value.trim() || null;
+    save.disabled = true;
+    const { error } = l ? await run(sb.from("deroule_lignes").update(row).eq("id", l.id), "Ligne modifiée")
+                        : await run(sb.from("deroule_lignes").insert(row), "Ligne ajoutée");
+    save.disabled = false;
+    if (!error) { close(); refresh(); }
+  } }, "Enregistrer");
+  const close = modal(l ? "Modifier la ligne" : "Nouvelle ligne", h("div", {},
+    h("label", {}, "Heure"), f.heure, h("label", {}, "Description"), f.description,
+    h("label", {}, "Responsable (nom)"), f.responsable, h("label", {}, "Téléphone"), f.telephone, h("label", {}, "E-mail"), f.email, save));
+}
+
+/** Résumé chronologique du déroulé, avec ajout à l'agenda personnel. */
+function resumeDeroule(groupe, meta, list) {
+  const texte = [groupe + (meta.jour ? " – " + dateLongue(meta.jour) : "") + (meta.lieu ? " – " + meta.lieu : ""), ""]
+    .concat(list.map((l) => hhmm(l.heure) + "  " + l.description + (l.responsable ? " (" + l.responsable + (l.telephone ? ", " + l.telephone : "") + ")" : ""))).join("\n");
+  let agenda = null;
+  if (meta.jour) {
+    const debut = new Date(meta.jour + "T" + hhmm(list[0].heure) + ":00");
+    const fin = new Date(new Date(meta.jour + "T" + hhmm(list[list.length - 1].heure) + ":00").getTime() + 30 * 60000);
+    agenda = { id: "deroule-" + slug(groupe) + "-" + meta.jour, titre: groupe, debut: debut.toISOString(), fin: fin.toISOString(), lieu: meta.lieu || "", description: texte, journee: false };
+  }
+  const body = h("div", {},
+    meta.jour ? h("p", {}, h("strong", {}, dateLongue(meta.jour)), meta.lieu ? " · " + meta.lieu : "") : h("p", { class: "muted" }, "Indique la date pour pouvoir l'ajouter à ton agenda."),
+    h("div", { class: "tl" }, list.map((l) => h("div", { class: "tl-item" },
+      h("div", { class: "tl-h" }, hhmm(l.heure)),
+      h("div", { class: "tl-b" }, h("strong", {}, l.description), l.responsable ? h("div", { class: "muted small" }, l.responsable + (l.telephone ? " · " + l.telephone : "")) : null)))),
+    h("h3", { style: "margin-top:1rem" }, "Ajouter à mon agenda"),
+    agenda ? h("div", { class: "row" },
+      h("a", { class: "btn secondary", href: googleCalUrl(agenda), target: "_blank", rel: "noopener", style: "text-decoration:none" }, "Google Agenda"),
+      h("button", { class: "btn secondary", onclick: () => downloadIcs([agenda], slug(groupe) + ".ics") }, "iPhone / Outlook (.ics)")) : null,
+    h("button", { class: "btn secondary", style: "margin-top:.6rem", onclick: async () => {
+      try { await navigator.clipboard.writeText(texte); toast("Résumé copié"); } catch (e) { toast("Copie impossible.", true); }
+    } }, "Copier le résumé"));
+  modal(groupe, body);
 }
 
 // ------------------------------------------------------------------ propositions de sponsoring
