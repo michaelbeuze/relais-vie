@@ -383,18 +383,13 @@ async function viewAgenda(view) {
 }
 
 /** Page d'une catégorie : ses événements, ses contacts et ses fichiers. */
+/** Ce que montre chaque tuile quand on l'ouvre (sans bandeau d'onglets). Les autres tuiles montrent leurs fichiers. */
+const VUE_TUILE = { "Comité": "contacts", "Battants": "contacts", "Équipes": "contacts", "Bénévoles": "contacts",
+  "Sponsors": "pistes", "Événements": "evenements", "Activités": "evenements" };
 async function viewCategorie(view) {
-  const seg = (id, label) => h("button", { class: S.hubTab === id ? "active" : "", onclick: () => { S.hubTab = id; refresh(); } }, label);
   const box = h("div", {});
-  if (S.hubCat === "Sponsors") { // la tuile Sponsors est directement la liste des propositions
-    view.replaceChildren(h("h2", {}, S.hubCat), box);
-    return viewPistes(box);
-  }
-  view.replaceChildren(
-    h("h2", {}, S.hubCat),
-    h("div", { class: "chips" }, seg("evenements", "Événements"), seg("contacts", "Contacts"), seg("fichiers", "Fichiers")),
-    box);
-  const sub = { evenements: viewEvenements, contacts: viewContacts, fichiers: viewFichiers }[S.hubTab];
+  view.replaceChildren(h("h2", {}, S.hubCat), box);
+  const sub = { evenements: viewEvenements, contacts: viewContacts, pistes: viewPistes, fichiers: viewFichiers }[VUE_TUILE[S.hubCat] || "fichiers"];
   await sub(box);
 }
 
