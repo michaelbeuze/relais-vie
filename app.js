@@ -154,8 +154,11 @@ async function loadCats() {
   S.tuiles = error ? {} : Object.fromEntries((tu || []).map((r) => [r.cle, r]));
 }
 async function loadMembres() {
-  let { data, error } = await sb.from("membres").select("email,nom,is_admin,resp_sponsors").order("nom");
-  if (error) ({ data } = await sb.from("membres").select("email,nom,is_admin").order("nom"));
+  let data = null;
+  for (const cols of ["email,nom,is_admin,resp_sponsors,resp_evenements", "email,nom,is_admin,resp_sponsors", "email,nom,is_admin"]) {
+    const r = await sb.from("membres").select(cols).order("nom");
+    if (!r.error) { data = r.data; break; }
+  }
   S.membres = new Map((data || []).map((m) => [m.email.toLowerCase(), m]));
 }
 
@@ -810,9 +813,76 @@ const DEROULES = {
 const hhmm = (t) => String(t || "").slice(0, 5);
 const dateLongue = (d) => new Date(d + "T12:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
+const isRespEvenements = () => S.admin || !!(S.membres.get(me()) && S.membres.get(me()).resp_evenements);
+
+/** Événements : propositions classées par statut ; les propositions acceptées avec une heure forment le programme. */
+async function viewPropEvt(view, cfg) {
+  const g = cfg.groupes[0];
+  const [{ data: lignes, error }, { data: info }] = await Promise.all([
+    sb.from("deroule_lignes").select("*").eq("groupe", g),
+    sb.from("deroule_groupes").select("*").eq("groupe", g)]);
+  if (error) { view.replaceChildren(h("p", { class: "empty" }, "Cette rubrique n'est pas encore activée (mise à jour SQL à faire).")); return; }
+  const meta = (info && info[0]) || { groupe: g };
+  const list = lignes || [];
+  const resp = isRespEvenements();
+  const jour = h("input", { type: "date", value: meta.jour || "" });
+  const lieu = h("input", { type: "text", placeholder: "Lieu", value: meta.lieu || "" });
+  const saveMeta = async () => {
+    const { error: e } = await run(sb.from("deroule_groupes").upsert({ groupe: g, jour: jour.value || null, lieu: lieu.value.trim() || null }), "Enregistré");
+    if (!e) { meta.jour = jour.value || null; meta.lieu = lieu.value.trim() || null; }
+  };
+  jour.addEventListener("change", saveMeta); lieu.addEventListener("change", saveMeta);
+  const statutDe = (x) => x.statut || "a_contacter";
+  const programme = list.filter((x) => statutDe(x) === "accepte" && x.heure).sort((a, b) => hhmm(a.heure).localeCompare(hhmm(b.heure)));
+  const carte = (x) => {
+    const set = async (st) => { const { error: e } = await run(sb.from("deroule_lignes").update({ statut: st }).eq("id", x.id)); if (!e) refresh(); };
+    const heure = h("input", { type: "time", step: "300", value: hhmm(x.heure) });
+    heure.addEventListener("change", async () => {
+      const { error: e } = await run(sb.from("deroule_lignes").update({ heure: heure.value || null }).eq("id", x.id), "Heure enregistrée");
+      if (!e) refresh();
+    });
+    return h("div", { class: "card" },
+      h("div", { class: "row between" }, h("strong", {}, x.responsable),
+        x.heure ? h("span", { class: "heure", style: "font-size:1.1rem;min-width:0" }, hhmm(x.heure)) : (statutDe(x) === "accepte" ? h("span", { class: "muted small" }, "Heure à définir") : null)),
+      x.description ? h("div", { style: "white-space:pre-wrap" }, x.description) : null,
+      x.telephone ? h("div", {}, "Tél. ", h("a", { href: "tel:" + x.telephone.replace(/[^\d+]/g, "") }, x.telephone)) : null,
+      x.email ? h("div", {}, "E-mail ", h("a", { href: "mailto:" + x.email }, x.email)) : null,
+      x.reseaux ? h("div", {}, "Réseaux sociaux ", reseauLien(x.reseaux)) : null,
+      h("div", { class: "muted small" }, "Proposé par " + nomDe(x.created_by)),
+      resp ? h("div", { style: "margin-top:.5rem" },
+        h("div", { class: "row", style: "align-items:center;gap:.5rem" }, h("span", { class: "small" }, "Heure"), heure),
+        h("div", { class: "row", style: "margin-top:.5rem" },
+          STATUTS.map(([k, l]) => h("button", { class: "btn secondary small" + (k === statutDe(x) ? " sel" : ""), onclick: () => set(k) }, l)),
+          h("button", { class: "btn secondary small", onclick: () => ligneForm(g, x, cfg) }, "Modifier"),
+          h("button", { class: "btn danger small", onclick: async () => {
+            if (!confirm("Supprimer cette proposition ?")) return;
+            const { error: e } = await run(sb.from("deroule_lignes").delete().eq("id", x.id), "Proposition supprimée");
+            if (!e) refresh();
+          } }, "Supprimer"))) : null);
+  };
+  const compare = (k) => (a, b) => k === "accepte"
+    ? (hhmm(a.heure) || "99:99").localeCompare(hhmm(b.heure) || "99:99") || (a.responsable || "").localeCompare(b.responsable || "", "fr", { sensitivity: "base" })
+    : (a.responsable || "").localeCompare(b.responsable || "", "fr", { sensitivity: "base" });
+  view.replaceChildren(
+    h("button", { class: "btn", style: "width:100%;margin-bottom:.8rem", onclick: () => ligneForm(g, null, cfg) }, cfg.ajout),
+    h("div", { class: "row" }, h("div", { class: "grow" }, h("label", {}, "Date du relais"), jour), h("div", { class: "grow" }, h("label", {}, "Lieu"), lieu)),
+    h("button", { class: "btn secondary", style: "width:100%;margin-top:.8rem", onclick: () => {
+      if (!programme.length) { toast("Aucune proposition acceptée avec une heure pour le moment.", true); return; }
+      resumeDeroule(g, meta, programme, cfg);
+    } }, cfg.resume + " (" + programme.length + ")"),
+    list.length ? STATUTS.map(([k, l]) => {
+      const items = list.filter((x) => statutDe(x) === k).sort(compare(k));
+      if (!items.length) return null;
+      return h("div", {},
+        h("div", { class: "row", style: "margin:.9rem 0 .4rem;gap:.5rem;align-items:center" },
+          h("span", { class: "pill st-" + k }, l), h("span", { class: "muted small" }, String(items.length))),
+        items.map(carte));
+    }) : h("p", { class: "empty", style: "margin-top:1rem" }, "Aucune proposition pour le moment."));
+}
+
 async function viewDeroules(view) {
   const cfg = DEROULES[S.hubCat], groupes = cfg.groupes;
-  if (cfg.simple) S.groupe = groupes[0];
+  if (cfg.simple) return viewPropEvt(view, cfg);
   if (!S.groupe) {
     const choix = (g, i) => h("button", { class: "tile c" + (i % 3), onclick: () => { S.groupe = g; refresh(); } },
       h("span", { class: "bar" }), h("span", { class: "lbl" }, g), h("span", { class: "sub" }, "Horaires et responsables"));
@@ -869,10 +939,11 @@ function ligneForm(groupe, l, cfg) {
     telephone: h("input", { type: "tel", value: l ? l.telephone || "" : "" }), email: h("input", { type: "email", value: l ? l.email || "" : "" }),
     reseaux: h("input", { type: "text", placeholder: "Lien Facebook / Instagram ou nom du compte", value: l ? l.reseaux || "" : "" }) };
   const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
-    if (!f.heure.value) { toast("L'heure est requise.", true); return; }
+    if (!simple && !f.heure.value) { toast("L'heure est requise.", true); return; }
     if (simple && !f.responsable.value.trim()) { toast("Le nom est requis.", true); return; }
     if (!simple && !f.description.value.trim()) { toast("La description est requise.", true); return; }
-    const row = { groupe, heure: f.heure.value };
+    const row = { groupe, heure: f.heure.value || null };
+    if (simple && !l) row.statut = "a_contacter";
     for (const k of ["description", "responsable", "telephone", "email"]) row[k] = f[k].value.trim() || null;
     if (simple && !row.description) row.description = "";
     if (f.reseaux.value.trim() || (l && "reseaux" in l)) row.reseaux = f.reseaux.value.trim() || null;
@@ -884,7 +955,7 @@ function ligneForm(groupe, l, cfg) {
   } }, "Enregistrer");
   const close = modal(simple ? (l ? "Modifier la proposition" : "Nouvelle proposition") : (l ? "Modifier la ligne" : "Nouvelle ligne"),
     simple ? h("div", {},
-      h("label", {}, "Heure"), f.heure, h("label", {}, "Nom"), f.responsable, h("label", {}, "Description"), f.description,
+      h("label", {}, "Heure (facultative)"), f.heure, h("label", {}, "Nom"), f.responsable, h("label", {}, "Description"), f.description,
       h("label", {}, "Téléphone"), f.telephone, h("label", {}, "E-mail"), f.email, h("label", {}, "Réseaux sociaux"), f.reseaux, save)
     : h("div", {},
       h("label", {}, "Heure"), f.heure, h("label", {}, "Description"), f.description,
@@ -1070,6 +1141,7 @@ function contactCard(c) {
       h("strong", {}, c.nom), c.categorie && !inHub() ? h("span", { class: "chip" }, c.categorie) : null),
     c.fonction ? h("div", { class: "muted small" }, c.fonction) : null,
     c.categorie === "Comité" && c.email && (S.membres.get(c.email.toLowerCase()) || {}).resp_sponsors ? h("div", { class: "muted small" }, "Responsable sponsors") : null,
+    c.categorie === "Comité" && c.email && (S.membres.get(c.email.toLowerCase()) || {}).resp_evenements ? h("div", { class: "muted small" }, "Responsable événements") : null,
     c.equipe && !(inHub() && S.hubCat === "Équipes") ? h("div", { class: "muted small" }, "Équipe : " + c.equipe) : null,
     c.organisation ? h("div", { class: "muted small" }, c.organisation) : null,
     c.telephone ? h("div", {}, "Tél. ", h("a", { href: "tel:" + c.telephone.replace(/[^\d+]/g, "") }, c.telephone)) : null,
@@ -1119,17 +1191,28 @@ async function contactForm(c, pre) {
     save.disabled = false;
     if (!error && S.admin && f.categorie.value === "Comité" && respChk) {
       const m = S.membres.get((f.email.value || "").trim().toLowerCase());
-      if (m && !!m.resp_sponsors !== respChk.checked) {
-        const { error: e2 } = await run(sb.from("membres").update({ resp_sponsors: respChk.checked }).eq("email", m.email));
-        if (!e2) await loadMembres();
-      } else if (!m && respChk.checked) toast("Cette adresse n'est pas celle d'un membre : ajoute-la d'abord dans Admin > Membres.", true);
+      const veut = { resp_sponsors: respChk.checked, resp_evenements: respEvt.checked };
+      if (m) {
+        const patch = {};
+        for (const k of Object.keys(veut)) if (!!m[k] !== veut[k]) patch[k] = veut[k];
+        if (Object.keys(patch).length) {
+          const { error: e2 } = await run(sb.from("membres").update(patch).eq("email", m.email));
+          if (!e2) await loadMembres();
+        }
+      } else if (veut.resp_sponsors || veut.resp_evenements) toast("Cette adresse n'est pas celle d'un membre : ajoute-la d'abord dans Admin > Membres.", true);
     }
     if (!error) { close(); refresh(); }
   } }, "Enregistrer");
   const mem0 = c && c.email ? S.membres.get(c.email.toLowerCase()) : null;
   const respChk = S.admin ? h("input", { type: "checkbox" }) : null;
   if (respChk) respChk.checked = !!(mem0 && mem0.resp_sponsors);
-  const respBox = respChk ? h("label", { class: "row", style: "gap:.5rem;align-items:center;margin-top:.6rem" }, respChk, "Responsable sponsors (l'e-mail doit être celui d'un membre)") : null;
+  const respEvt = S.admin ? h("input", { type: "checkbox" }) : null;
+  if (respEvt) respEvt.checked = !!(mem0 && mem0.resp_evenements);
+  const respBox = respChk ? h("div", {},
+    h("label", { class: "row", style: "gap:.5rem;align-items:center;margin-top:.6rem" }, respChk, "Responsable sponsors"),
+    h("label", { class: "row", style: "gap:.5rem;align-items:center;margin-top:.4rem" }, respEvt, "Responsable événements"),
+    h("div", { class: "muted small" }, "L'e-mail doit être celui d'un membre.")) : null;
+  f.fonction.addEventListener("change", () => { if (respEvt && f.fonction.value === "Président") respEvt.checked = true; });
   const eqBox = h("div", {}, h("label", {}, "Équipe"), f.equipe);
   const foBox = h("div", {}, h("label", {}, "Fonction"), f.fonction);
   const majEq = () => { eqBox.style.display = f.categorie.value === "Équipes" ? "" : "none"; foBox.style.display = f.categorie.value === "Comité" ? "" : "none"; if (respBox) respBox.style.display = f.categorie.value === "Comité" ? "" : "none"; };
