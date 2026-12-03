@@ -802,12 +802,17 @@ async function pollForm(eventId) {
 
 // ------------------------------------------------------------------ déroulés (cérémonies, organisation)
 /** Tuiles organisées en déroulés : chaque choix a une date, un lieu et des lignes horaires (qui fait quoi). */
-const DEROULES = { "Cérémonies": ["Cérémonie d'ouverture", "Cérémonie des bougies", "Cérémonie de fermeture"] };
+const DEROULES = {
+  "Cérémonies": { groupes: ["Cérémonie d'ouverture", "Cérémonie des bougies", "Cérémonie de fermeture"] },
+  // liste unique : chaque ligne est une proposition (artiste, groupe, animation) avec ses coordonnées
+  "Événements": { groupes: ["Programme du relais"], simple: true, ajout: "Ajouter une proposition", resume: "Programme de la journée" }
+};
 const hhmm = (t) => String(t || "").slice(0, 5);
 const dateLongue = (d) => new Date(d + "T12:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
 async function viewDeroules(view) {
-  const groupes = DEROULES[S.hubCat];
+  const cfg = DEROULES[S.hubCat], groupes = cfg.groupes;
+  if (cfg.simple) S.groupe = groupes[0];
   if (!S.groupe) {
     const choix = (g, i) => h("button", { class: "tile c" + (i % 3), onclick: () => { S.groupe = g; refresh(); } },
       h("span", { class: "bar" }), h("span", { class: "lbl" }, g), h("span", { class: "sub" }, "Horaires et responsables"));
@@ -830,73 +835,90 @@ async function viewDeroules(view) {
   jour.addEventListener("change", saveMeta); lieu.addEventListener("change", saveMeta);
   view.replaceChildren(
     h("div", { class: "row between", style: "margin-bottom:.6rem" },
-      h("button", { class: "btn secondary small", onclick: () => { S.groupe = null; refresh(); } }, "‹ " + S.hubCat),
-      h("button", { class: "btn", onclick: () => ligneForm(g) }, "+ Ajouter")),
-    h("h3", { style: "margin:.2rem 0 .6rem" }, g),
+      cfg.simple ? h("span") : h("button", { class: "btn secondary small", onclick: () => { S.groupe = null; refresh(); } }, "‹ " + S.hubCat),
+      h("button", { class: "btn", onclick: () => ligneForm(g, null, cfg) }, cfg.ajout || "+ Ajouter")),
+    cfg.simple ? null : h("h3", { style: "margin:.2rem 0 .6rem" }, g),
     h("div", { class: "row" }, h("div", { class: "grow" }, h("label", {}, "Date"), jour), h("div", { class: "grow" }, h("label", {}, "Lieu"), lieu)),
     h("div", { style: "margin-top:.8rem" },
       list.length ? list.map((l) => h("div", { class: "card" },
         h("div", { class: "row", style: "gap:.8rem;align-items:flex-start" },
           h("div", { class: "heure" }, hhmm(l.heure)),
           h("div", { class: "grow" },
-            h("strong", {}, l.description),
-            l.responsable ? h("div", {}, "Responsable : " + l.responsable) : null,
+            h("strong", {}, cfg.simple ? l.responsable : l.description),
+            cfg.simple ? (l.description ? h("div", { style: "white-space:pre-wrap" }, l.description) : null)
+                       : (l.responsable ? h("div", {}, "Responsable : " + l.responsable) : null),
             l.telephone ? h("div", {}, "Tél. ", h("a", { href: "tel:" + l.telephone.replace(/[^\d+]/g, "") }, l.telephone)) : null,
-            l.email ? h("div", {}, "E-mail ", h("a", { href: "mailto:" + l.email }, l.email)) : null)),
+            l.email ? h("div", {}, "E-mail ", h("a", { href: "mailto:" + l.email }, l.email)) : null,
+            l.reseaux ? h("div", {}, "Réseaux sociaux ", reseauLien(l.reseaux)) : null)),
         h("div", { class: "row", style: "margin-top:.5rem" },
-          h("button", { class: "btn secondary small", onclick: () => ligneForm(g, l) }, "Modifier"),
+          h("button", { class: "btn secondary small", onclick: () => ligneForm(g, l, cfg) }, "Modifier"),
           S.admin ? h("button", { class: "btn danger small", onclick: async () => {
             if (!confirm("Supprimer cette ligne ?")) return;
             const { error: e } = await run(sb.from("deroule_lignes").delete().eq("id", l.id), "Ligne supprimée");
             if (!e) refresh();
           } }, "Supprimer") : null))) : h("p", { class: "empty" }, "Aucune ligne. Ajoute la première avec « + Ajouter ».")),
-    list.length ? h("button", { class: "btn", style: "width:100%;margin-top:.6rem", onclick: () => resumeDeroule(g, meta, list) }, "Ajouter au calendrier") : null);
+    list.length ? h("button", { class: "btn", style: "width:100%;margin-top:.6rem", onclick: () => resumeDeroule(g, meta, list, cfg) }, cfg.resume ? cfg.resume + " / ajouter au calendrier" : "Ajouter au calendrier") : null);
 }
 
-function ligneForm(groupe, l) {
+function ligneForm(groupe, l, cfg) {
+  const simple = !!(cfg && cfg.simple);
   const f = { heure: h("input", { type: "time", step: "300", value: l ? hhmm(l.heure) : "" }),
-    description: h("input", { type: "text", placeholder: "Ex. Accueil des participants", value: l ? l.description : "" }),
-    responsable: h("input", { type: "text", placeholder: "Prénom Nom", value: l ? l.responsable || "" : "" }),
-    telephone: h("input", { type: "tel", value: l ? l.telephone || "" : "" }), email: h("input", { type: "email", value: l ? l.email || "" : "" }) };
+    description: simple ? h("textarea", { placeholder: "Description" }, l ? l.description : "")
+                        : h("input", { type: "text", placeholder: "Ex. Accueil des participants", value: l ? l.description : "" }),
+    responsable: h("input", { type: "text", placeholder: simple ? "Nom du groupe ou de la personne" : "Prénom Nom", value: l ? l.responsable || "" : "" }),
+    telephone: h("input", { type: "tel", value: l ? l.telephone || "" : "" }), email: h("input", { type: "email", value: l ? l.email || "" : "" }),
+    reseaux: h("input", { type: "text", placeholder: "Lien Facebook / Instagram ou nom du compte", value: l ? l.reseaux || "" : "" }) };
   const save = h("button", { class: "btn", style: "width:100%;margin-top:1rem", onclick: async () => {
     if (!f.heure.value) { toast("L'heure est requise.", true); return; }
-    if (!f.description.value.trim()) { toast("La description est requise.", true); return; }
+    if (simple && !f.responsable.value.trim()) { toast("Le nom est requis.", true); return; }
+    if (!simple && !f.description.value.trim()) { toast("La description est requise.", true); return; }
     const row = { groupe, heure: f.heure.value };
     for (const k of ["description", "responsable", "telephone", "email"]) row[k] = f[k].value.trim() || null;
+    if (simple && !row.description) row.description = "";
+    if (f.reseaux.value.trim() || (l && "reseaux" in l)) row.reseaux = f.reseaux.value.trim() || null;
     save.disabled = true;
     const { error } = l ? await run(sb.from("deroule_lignes").update(row).eq("id", l.id), "Ligne modifiée")
-                        : await run(sb.from("deroule_lignes").insert(row), "Ligne ajoutée");
+                        : await run(sb.from("deroule_lignes").insert(row), simple ? "Proposition ajoutée" : "Ligne ajoutée");
     save.disabled = false;
     if (!error) { close(); refresh(); }
   } }, "Enregistrer");
-  const close = modal(l ? "Modifier la ligne" : "Nouvelle ligne", h("div", {},
-    h("label", {}, "Heure"), f.heure, h("label", {}, "Description"), f.description,
-    h("label", {}, "Responsable (nom)"), f.responsable, h("label", {}, "Téléphone"), f.telephone, h("label", {}, "E-mail"), f.email, save));
+  const close = modal(simple ? (l ? "Modifier la proposition" : "Nouvelle proposition") : (l ? "Modifier la ligne" : "Nouvelle ligne"),
+    simple ? h("div", {},
+      h("label", {}, "Heure"), f.heure, h("label", {}, "Nom"), f.responsable, h("label", {}, "Description"), f.description,
+      h("label", {}, "Téléphone"), f.telephone, h("label", {}, "E-mail"), f.email, h("label", {}, "Réseaux sociaux"), f.reseaux, save)
+    : h("div", {},
+      h("label", {}, "Heure"), f.heure, h("label", {}, "Description"), f.description,
+      h("label", {}, "Responsable (nom)"), f.responsable, h("label", {}, "Téléphone"), f.telephone, h("label", {}, "E-mail"), f.email, save));
 }
 
 /** Résumé chronologique du déroulé, avec ajout à l'agenda personnel. */
-function resumeDeroule(groupe, meta, list) {
-  const texte = [groupe + (meta.jour ? " – " + dateLongue(meta.jour) : "") + (meta.lieu ? " – " + meta.lieu : ""), ""]
-    .concat(list.map((l) => hhmm(l.heure) + "  " + l.description + (l.responsable ? " (" + l.responsable + (l.telephone ? ", " + l.telephone : "") + ")" : ""))).join("\n");
+function resumeDeroule(groupe, meta, list, cfg) {
+  const simple = !!(cfg && cfg.simple);
+  const titre = simple ? S.hubCat : groupe;
+  const libelle = (l) => simple ? (l.responsable || "") + (l.description ? " – " + l.description : "") : l.description;
+  const qui = (l) => simple ? "" : (l.responsable ? l.responsable + (l.telephone ? " · " + l.telephone : "") : "");
+  const texte = [titre + (meta.jour ? " – " + dateLongue(meta.jour) : "") + (meta.lieu ? " – " + meta.lieu : ""), ""]
+    .concat(list.map((l) => hhmm(l.heure) + "  " + libelle(l) + (!simple && l.responsable ? " (" + l.responsable + (l.telephone ? ", " + l.telephone : "") + ")" : ""))).join("\n");
   let agenda = null;
   if (meta.jour) {
     const debut = new Date(meta.jour + "T" + hhmm(list[0].heure) + ":00");
     const fin = new Date(new Date(meta.jour + "T" + hhmm(list[list.length - 1].heure) + ":00").getTime() + 30 * 60000);
-    agenda = { id: "deroule-" + slug(groupe) + "-" + meta.jour, titre: groupe, debut: debut.toISOString(), fin: fin.toISOString(), lieu: meta.lieu || "", description: texte, journee: false };
+    agenda = { id: "deroule-" + slug(titre) + "-" + meta.jour, titre, debut: debut.toISOString(), fin: fin.toISOString(), lieu: meta.lieu || "", description: texte, journee: false };
   }
   const body = h("div", {},
     meta.jour ? h("p", {}, h("strong", {}, dateLongue(meta.jour)), meta.lieu ? " · " + meta.lieu : "") : h("p", { class: "muted" }, "Indique la date pour pouvoir l'ajouter à ton agenda."),
     h("div", { class: "tl" }, list.map((l) => h("div", { class: "tl-item" },
       h("div", { class: "tl-h" }, hhmm(l.heure)),
-      h("div", { class: "tl-b" }, h("strong", {}, l.description), l.responsable ? h("div", { class: "muted small" }, l.responsable + (l.telephone ? " · " + l.telephone : "")) : null)))),
+      h("div", { class: "tl-b" }, h("strong", {}, simple ? l.responsable : l.description),
+        simple ? (l.description ? h("div", { class: "muted small" }, l.description) : null) : (qui(l) ? h("div", { class: "muted small" }, qui(l)) : null))))),
     h("h3", { style: "margin-top:1rem" }, "Ajouter à mon agenda"),
     agenda ? h("div", { class: "row" },
       h("a", { class: "btn secondary", href: googleCalUrl(agenda), target: "_blank", rel: "noopener", style: "text-decoration:none" }, "Google Agenda"),
-      h("button", { class: "btn secondary", onclick: () => downloadIcs([agenda], slug(groupe) + ".ics") }, "iPhone / Outlook (.ics)")) : null,
+      h("button", { class: "btn secondary", onclick: () => downloadIcs([agenda], slug(titre) + ".ics") }, "iPhone / Outlook (.ics)")) : null,
     h("button", { class: "btn secondary", style: "margin-top:.6rem", onclick: async () => {
       try { await navigator.clipboard.writeText(texte); toast("Résumé copié"); } catch (e) { toast("Copie impossible.", true); }
     } }, "Copier le résumé"));
-  modal(groupe, body);
+  modal(titre, body);
 }
 
 // ------------------------------------------------------------------ propositions de sponsoring
